@@ -220,7 +220,6 @@ void webFSBrowser()
   String page_content = "";
   String fileName;
   // int fileSize;
-  LittleFS.begin();
   // download
   // https://esp32.com/viewtopic.php?t=11307
   // AsyncWebServerResponse *response = server.beginResponse(LittleFS, server.arg("filename"), String(), true);

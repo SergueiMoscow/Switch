@@ -26,7 +26,7 @@ private:
 public:
     S_Tariff(S_Relay* relayInst);
     void setup(const JsonObject& config);
-    void loop();
+    int loop(); // число переключённых реле
     DynamicJsonDocument getJsonTariffValuesForPublish();
 };
 

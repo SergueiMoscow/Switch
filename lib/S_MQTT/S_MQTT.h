@@ -45,8 +45,6 @@ public:
     void init(PubSubClient* client, S_Devices* devices);
     void publish(bool force = false);
     void publish(const String& topic, const String& payload); // Новая перегрузка
-    // Публикация в подтопик устройства: rootTopic + subtopic
-    void publishSub(const String& subtopic, const String& payload);
     void loop();
     String getSubscribeString();
     void connect();

@@ -67,10 +67,10 @@ bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
     return inPeriod;
 }
 
-void S_Tariff::loop() {
-    if (!relaysInitialized) return;
+int S_Tariff::loop() {
+    if (!relaysInitialized) return 0;
     // Пока время не получено, часы показывают 1970 год — тариф определился бы неверно
-    if (!S_Common::S_Common::timeSynced) return;
+    if (!S_Common::S_Common::timeSynced) return 0;
 
     unsigned long currentTime = S_Common::S_Common::getUTime();
     int newTariffIdx = -1;
@@ -113,7 +113,9 @@ void S_Tariff::loop() {
         }
 
         currentTariffIdx = newTariffIdx;
+        return 1;
     }
+    return 0;
 }
 
 DynamicJsonDocument S_Tariff::getJsonTariffValuesForPublish() {

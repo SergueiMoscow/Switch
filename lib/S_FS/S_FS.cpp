@@ -2,12 +2,9 @@
 
 S_FS::S_FS()
 {
-    if (!LittleFS.begin())
-    {
-        Serial.println("Ошибка монтирования файловой системы");
-    }
+    // Раньше здесь вызывался LittleFS.begin() — ФС перемонтировалась при создании
+    // каждого объекта S_FS. Монтируем один раз: S_FS::begin() в setup().
 }
-
 
 bool S_FS::begin() {
     return LittleFS.begin();

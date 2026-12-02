@@ -4,18 +4,9 @@
 // #define MQTT_MAX_PACKET_SIZE в своём заголовке не работает: библиотека компилируется отдельно.
 #define MQTT_BUFFER_SIZE 1024
 
-// Статическая обёртка для передачи в processAutomation
-static S_MQTT* mqttInstance = nullptr;
-static void publishWrapper(const String& subtopic, const String& payload) {
-    if (mqttInstance) {
-        mqttInstance->publishSub(subtopic, payload);
-    }
-}
-
 void S_MQTT::init(PubSubClient* client, S_Devices* devicesPtr) {
     mqttClient = client;
     devices = devicesPtr;
-    mqttInstance = this; // Устанавливаем глобальный указатель
     Serial.println("S_MQTT.cpp: Initializing...");
     loadConfig();
 }
@@ -255,9 +246,6 @@ void S_MQTT::publish(const String& topic, const String& payload) {
     }
 }
 
-void S_MQTT::publishSub(const String& subtopic, const String& payload) {
-    publish(rootTopic + subtopic, payload);
-}
 
 void S_MQTT::publish(bool force) {
     if (!mqttClient->connected() && !force) return;
@@ -298,31 +286,23 @@ void S_MQTT::publish(bool force) {
     }
 }
 
+// Только связь с брокером и периодическая публикация.
+// Опрос датчиков и автоматика — в S_Devices::loop(), они работают и без MQTT.
 void S_MQTT::loop() {
     unsigned long curMillis = millis();
-    if (max(curMillis, lastPublished) - min(curMillis, lastPublished) >= activeConfig.periodSec * 1000UL)
+    if (curMillis - lastPublished >= activeConfig.periodSec * 1000UL)
     {
         if (isConfigured && !mqttClient->connected()) {
             Serial.println("MQTT not connected, attempting to reconnect");
             connect();
         }
-        S_Common::S_Common::getUTime();
         if (mqttClient->connected()) {
             Serial.println("S_MQTT.cpp loop publishing: " + S_Common::S_Common::getTime());
-            DynamicJsonDocument sensorValues = devices->getJsonSensorValuesForPublish();
-            DynamicJsonDocument relayValues = devices->getJsonRelayValuesForPublish();
-            int automationResult = devices->processAutomation(sensorValues, relayValues, publishWrapper);
-            if (automationResult > 0) {
-                Serial.println("Automation triggered " + String(automationResult) + " changes");
-            }
             publish(false);
             lastPublished = curMillis;
         }
     }
     mqttClient->loop();
-    if (devices->loop() > 0) {
-        publish(false);
-    }
 }
 
 bool S_MQTT::sendTimeRequest() {
