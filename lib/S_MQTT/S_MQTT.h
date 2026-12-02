@@ -9,7 +9,7 @@
 #include "S_FS.h"
 #include "S_Devices.h"
 #include "S_Common.h"
-#include <TimeLib.h>
+#include <ESP8266HTTPClient.h>
 
 #define MQTT_SETTINGS_FILE "/mqtt.json"
 #define GLOBAL_SETTINGS_FILE "/global.json"
@@ -46,7 +46,6 @@ public:
     void loop();
     String getSubscribeString();
     void connect();
-    bool sendTimeRequest();
     void publishStartupInfo();
 };
 

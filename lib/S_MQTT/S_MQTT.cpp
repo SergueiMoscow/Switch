@@ -156,9 +156,10 @@ void callback(char* topic, byte* msg, unsigned int len) {
         DeserializationError error = deserializeJson(doc, message);
         if (!error && doc.containsKey("unixtime")) {
             time_t unixTime = doc["unixtime"].as<long>();
-            setTime(unixTime);
-            S_Common::S_Common::timeSynced = true;
-            Serial.println("Time set to: " + String(unixTime));
+            // Ручная установка; SNTP при следующей синхронизации её поправит
+            if (S_Common::S_Common::setUnixTime(unixTime)) {
+                Serial.println("Time set to: " + S_Common::S_Common::getTime());
+            }
         } else {
             Serial.println("Failed to parse time JSON or no unixtime field");
         }
@@ -307,12 +308,6 @@ void S_MQTT::loop() {
         }
     }
     mqttClient->loop();
-}
-
-bool S_MQTT::sendTimeRequest() {
-    String publishTopic = rootTopic + "gettime";
-    mqttClient->publish(publishTopic.c_str(), "", false);
-    return now() > getBuildUnixTime();
 }
 
 void S_MQTT::publishStartupInfo() {

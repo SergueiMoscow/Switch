@@ -1,187 +1,148 @@
 #include "S_Common.h"
-#include <ESP8266WiFi.h>
+#include <coredecls.h> // settimeofday_cb
+#include <sys/time.h>
+
+#define TIME_JSON "/time.json"
+#define DEFAULT_TZ "MSK-3"
+#define DEFAULT_NTP1 "pool.ntp.org"
+#define DEFAULT_NTP2 "time.google.com"
 
 namespace S_Common
 {
-    static long parseUtcOffset(const String& offsetStr);
+    volatile bool S_Common::timeSynced = false;
 
-    long S_Common::utcOffset = 0; // Инициализация utc_offset
+    // lwIP SNTP хранит указатели на имена серверов, а не копии строк,
+    // поэтому строки должны жить всё время работы программы.
+    static String ntpServers[3];
+    static String timeZone;
 
-    bool S_Common::timeSynced = false;
-
-    bool S_Common::setUTime()
+    // Время раньше сборки прошивки (минус сутки на часовые пояса) — заведомо неверное
+    static bool isPlausible(time_t t)
     {
-        S_JsonSettings timeSettings;
-        timeSettings.setSettingsFile("/time.json");
-        String local = timeSettings.getSetting("local", "");
-        String remote = timeSettings.getSetting("remote", "");
-        String utcOffsetStr = timeSettings.getSetting("utc_offset", "+03:00"); // По умолчанию Moscow
-        // Устанавливаем utcOffset из time.json
-        utcOffset = parseUtcOffset(utcOffsetStr);
+        return t >= getBuildUnixTime() - 86400;
+    }
 
-        if (WiFi.status() != WL_CONNECTED)
+    // "+03:00" -> "UTC-03:00" (в POSIX TZ знак смещения обратный)
+    static String utcOffsetToTz(const String& offset)
+    {
+        if (offset.length() < 3 || (offset[0] != '+' && offset[0] != '-'))
+            return "";
+        return String("UTC") + (offset[0] == '+' ? "-" : "+") + offset.substring(1);
+    }
+
+    // Вызывается ядром после каждой установки часов (SNTP или settimeofday)
+    static void onTimeSet(bool fromSntp)
+    {
+        if (!isPlausible(time(nullptr)))
+            return;
+        bool first = !S_Common::timeSynced;
+        S_Common::timeSynced = true;
+        if (first)
         {
-            Serial.println("Common: WiFi not connected, skip time sync");
+            Serial.println(String("Common: time set ") + (fromSntp ? "by SNTP" : "manually") +
+                           ": " + S_Common::getTime());
+        }
+    }
+
+    void S_Common::startTimeSync()
+    {
+        // Формат /time.json:
+        // {
+        //   "ntp": ["pool.ntp.org", "time.google.com"],  // до 3 серверов, можно строкой
+        //   "tz": "MSK-3"                                // POSIX TZ
+        // }
+        // Для совместимости понимается и старый "utc_offset": "+03:00".
+        StaticJsonDocument<512> doc;
+        int count = 0;
+        if (S_FS::exists(TIME_JSON) && S_FS::readJsonFile(TIME_JSON, doc))
+        {
+            JsonVariant ntp = doc["ntp"];
+            if (ntp.is<JsonArray>())
+            {
+                for (JsonVariant v : ntp.as<JsonArray>())
+                {
+                    if (count >= 3) break;
+                    String server = v | "";
+                    if (!server.isEmpty()) ntpServers[count++] = server;
+                }
+            }
+            else if (ntp.is<const char*>())
+            {
+                ntpServers[count++] = ntp.as<String>();
+            }
+        }
+        if (count == 0)
+        {
+            ntpServers[0] = DEFAULT_NTP1;
+            ntpServers[1] = DEFAULT_NTP2;
+        }
+
+        timeZone = doc["tz"] | "";
+        if (timeZone.isEmpty())
+            timeZone = utcOffsetToTz(doc["utc_offset"] | "");
+        if (timeZone.isEmpty())
+            timeZone = DEFAULT_TZ;
+
+        settimeofday_cb(onTimeSet);
+        configTime(timeZone.c_str(),
+                   ntpServers[0].isEmpty() ? nullptr : ntpServers[0].c_str(),
+                   ntpServers[1].isEmpty() ? nullptr : ntpServers[1].c_str(),
+                   ntpServers[2].isEmpty() ? nullptr : ntpServers[2].c_str());
+
+        Serial.println("Common: SNTP started, TZ=" + timeZone + ", servers: " +
+                       ntpServers[0] + " " + ntpServers[1] + " " + ntpServers[2]);
+    }
+
+    bool S_Common::setUnixTime(time_t unixtime)
+    {
+        if (!isPlausible(unixtime))
+        {
+            Serial.println("Common: implausible unixtime " + String((long)unixtime) + ", ignored");
             return false;
         }
-
-        const String servers[] = {remote, local};
-        for (const String& url : servers)
-        {
-            if (url.isEmpty())
-                continue;
-            Serial.println("Common: Time server: " + url);
-            if (checkTime(url))
-            {
-                timeSynced = true;
-                return true;
-            }
-            Serial.println("Common: Can't set time from " + url);
-        }
-        return false;
+        timeval tv = {unixtime, 0};
+        settimeofday(&tv, nullptr); // вызовет onTimeSet
+        return true;
     }
 
     unsigned long S_Common::getUTime()
     {
-        bool debug = false;
-        if (debug) Serial.println("GETTING TIME:");
-        unsigned long uTime = now();
-        // if (debug) Serial.println(uTime);
-        return uTime;
+        return (unsigned long)time(nullptr);
+    }
+
+    bool S_Common::getLocalTime(struct tm& result)
+    {
+        if (!timeSynced)
+            return false;
+        time_t now = time(nullptr);
+        localtime_r(&now, &result);
+        return true;
     }
 
     //===================================
     // getTime (common)
     //===================================
-    // Возвращает текущее время
+    // Возвращает текущее локальное время строкой
     String S_Common::getTime(String type)
     {
-        String cYear = String(year());
-        String cMonth = String(month());
-        if (cMonth.toInt() < 10)
-            cMonth = "0" + cMonth;
-        String cDay = String(day());
-        if (cDay.toInt() < 10)
-            cDay = "0" + cDay;
-        String cHour = String(hour());
-        if (cHour.toInt() < 10)
-            cHour = "0" + cHour;
-        String cMinute = String(minute());
-        if (cMinute.toInt() < 10)
-            cMinute = "0" + cMinute;
-        String cSecond = String(second());
-        if (cSecond.toInt() < 10)
-            cSecond = "0" + cSecond;
+        time_t now = time(nullptr);
+        struct tm t;
+        localtime_r(&now, &t);
+        const char* format;
         if (type == "D")
-            return cYear + "-" + cMonth + "-" + cDay;
+            format = "%Y-%m-%d";
         else if (type == "T")
-            return cHour + ":" + cMinute + ":" + cSecond;
+            format = "%H:%M:%S";
         else
-            return cYear + "-" + cMonth + "-" + cDay + " " + cHour + ":" + cMinute + ":" + cSecond;
+            format = "%Y-%m-%d %H:%M:%S";
+        char buf[24];
+        strftime(buf, sizeof(buf), format, &t);
+        return String(buf);
     }
 
     String S_Common::getTime()
     {
         return getTime("A");
-    }
-
-    // Возвращает содержимое страницы или пустую строку при ошибке.
-    String S_Common::getURL(String url)
-    {
-        WiFiClient espClient;
-        HTTPClient http;
-
-        if (!http.begin(espClient, url)) {
-            Serial.println("HTTPClient: Не удалось инициализировать соединение");
-            return "";
-        }
-        // Host HTTPClient ставит сам, а addHeader("Host"/"User-Agent") он молча игнорирует
-        http.setUserAgent("X-Device");
-
-        String payload = "";
-        Serial.print("GetUrl: " + url + ": ");
-        int httpCode = http.GET();
-        Serial.println("HTTP code: " + String(httpCode));
-
-        if (httpCode == HTTP_CODE_OK)
-        {
-            payload = http.getString();
-            Serial.println("S_Common: payload: " + payload);
-        }
-
-        http.end();
-        return payload;
-    }
-
-    bool S_Common::checkTime(const String& url)
-    {
-        if (url.isEmpty())
-            return false;
-
-        String response = getURL(url);
-        if (response.isEmpty())
-            return false;
-
-        DynamicJsonDocument doc(1024);
-        DeserializationError error = deserializeJson(doc, response);
-        if (error) {
-            Serial.println("Common: Failed to parse time JSON: " + String(error.c_str()));
-            return false;
-        }
-
-        // Ответ должен быть объектом с числовым unixtime.
-        // Важно: строка "0" — валидный JSON, поэтому проверять только error недостаточно.
-        if (!doc["unixtime"].is<long>()) {
-            Serial.println("Common: No numeric 'unixtime' in response");
-            return false;
-        }
-        time_t unixtime = doc["unixtime"].as<long>();
-
-        // Время не может быть раньше сборки прошивки (с запасом в сутки на часовые пояса)
-        if (unixtime < getBuildUnixTime() - 86400) {
-            Serial.println("Common: Implausible unixtime " + String((long)unixtime) + ", ignored");
-            return false;
-        }
-
-        setTime(unixtime);
-        Serial.println("Common: Time set to " + getTime());
-        return true;
-    }
-
-    String S_Common::deleteQuotes(String str)
-    {
-        str.replace("\"", "");
-        return str;
-    }
-
-
-    String S_Common::extractHost(const String& url) {
-        String host = "unknown";
-        
-        int scheme_end = url.indexOf("://");
-        int host_start;
-
-        if (scheme_end != -1) {
-            host_start = scheme_end + 3; // Пропустить "://"
-        } else {
-            host_start = 0; // Отсутствие схемы
-        }
-
-        int host_end = url.indexOf('/', host_start);
-        if (host_end == -1) {
-            host_end = url.length();
-        }
-
-        if (host_start < host_end) {
-            host = url.substring(host_start, host_end);
-            
-            int port_pos = host.indexOf(':');
-            if (port_pos != -1) {
-                host = host.substring(0, port_pos);
-            }
-        }
-
-        return host;
     }
 
     int getPin(const String& pinStr) {
@@ -206,53 +167,5 @@ namespace S_Common
             return A0;
         }
         return atoi(pinStr.c_str());
-    }
-    
-    static long parseUtcOffset(const String& offsetStr) {
-        if (offsetStr.length() < 6) { // Минимальная длина "+00:00"
-            Serial.println("Error: Invalid utc_offset format: " + offsetStr);
-            return 0;
-        }
-    
-        // Извлекаем знак, часы и минуты
-        char sign = offsetStr[0]; // '+' или '-'
-        int hours = offsetStr.substring(1, 3).toInt();
-        int minutes = offsetStr.substring(4, 6).toInt();
-    
-        // Преобразуем в секунды
-        long seconds = (hours * 3600) + (minutes * 60);
-        if (sign == '-') {
-            seconds = -seconds;
-        }
-    
-        Serial.println("Parsed utc_offset: " + offsetStr + " -> " + String(seconds) + " seconds");
-        return seconds;
-    }
-
-    void commonLoop() {
-        const unsigned long syncInterval = 24UL * 60 * 60 * 1000;   // штатная синхронизация раз в сутки
-        const unsigned long retryInterval = 1UL * 60 * 60 * 1000;   // после неудачи — через час
-        const unsigned long initialRetryInterval = 5UL * 60 * 1000; // если время ни разу не получали — каждые 5 минут
-
-        // Первая синхронизация делается в setup(), отсчёт начинаем с первого вызова loop.
-        static unsigned long lastAttempt = millis();
-        static bool lastAttemptOk = S_Common::timeSynced;
-
-        unsigned long interval;
-        if (!S_Common::timeSynced)
-            interval = initialRetryInterval;
-        else if (!lastAttemptOk)
-            interval = retryInterval;
-        else
-            interval = syncInterval;
-
-        if (millis() - lastAttempt < interval)
-            return;
-
-        Serial.println("commonLoop: Attempting to sync time");
-        lastAttempt = millis();
-        lastAttemptOk = S_Common::setUTime();
-        Serial.println(lastAttemptOk ? "commonLoop: Time synced successfully"
-                                     : "commonLoop: Time sync failed, will retry later");
     }
 }

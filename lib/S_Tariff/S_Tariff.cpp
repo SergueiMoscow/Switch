@@ -40,10 +40,11 @@ bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
         return false;
     }
 
-    // Сдвигаем UTC на смещение пояса целиком (с минутами, например +05:30)
-    time_t localTime = (time_t)currentTime + S_Common::S_Common::utcOffset;
-    struct tm* timeinfo = gmtime(&localTime);
-    int localHour = timeinfo->tm_hour;
+    // Локальное время по часовому поясу из /time.json (с учётом летнего времени, если он задан)
+    time_t t = (time_t)currentTime;
+    struct tm timeinfo;
+    localtime_r(&t, &timeinfo);
+    int localHour = timeinfo.tm_hour;
 
     bool inPeriod;
     if (endHour <= startHour) {
@@ -54,16 +55,6 @@ bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
         inPeriod = (localHour >= startHour && localHour < endHour);
     }
 
-    // Serial.print("UTC Hour: ");
-    // Serial.print(utcHour);
-    // Serial.print(", Offset: ");
-    // Serial.print(utcOffsetSeconds / 3600);
-    // Serial.print("h, Local Hour: ");
-    // Serial.print(localHour);
-    // Serial.print(", Period: ");
-    // Serial.print(period);
-    // Serial.print(", In Period: ");
-    // Serial.println(inPeriod ? "1" : "0");
     return inPeriod;
 }
 

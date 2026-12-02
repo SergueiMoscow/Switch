@@ -25,6 +25,8 @@ void setup()
     Serial.println("main.cpp. Failed to mount LittleFS");
   }
   S_Mode::begin();
+  // SNTP запускаем до Wi-Fi: время придёт само, как только появится сеть
+  S_Common::S_Common::startTimeSync();
   Serial.println("main.cpp. Trying to setup wifi");
   sWiFi.connect();
   Serial.println("main.cpp. Trying to setup web server");
@@ -33,8 +35,6 @@ void setup()
   devices.setupModules();
   Serial.println("main.cpp. Trying to setup MQTT");
   sMQTT.init(&mqttClient, &devices);
-  Serial.println("main.cpp. Trying to set setUTime");
-  S_Common::S_Common::setUTime();
   Serial.println("main.cpp. Trying to load OTA settings");
   S_OTA::loadConfig();
   Serial.println("main.cpp. Setup complete");
@@ -64,8 +64,6 @@ void loop()
   }
   if (currentMode == MODE_NORMAL)
     S_OTA::loop();
-  if (currentMode > MODE_CONFIG_WIFI)
-    S_Common::commonLoop();
 
   // Короткая пауза вместо delay(500): веб и MQTT отвечают без задержки,
   // а Wi-Fi стек успевает отработать
