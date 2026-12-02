@@ -18,7 +18,6 @@ extern ESP8266WebServer server;
 void webServerSetup();
 void webServerLoop();
 void webFSBrowser();
-void setup();
 void webSettings();
 void webWifi();
 void webStyle();
@@ -29,5 +28,4 @@ void webUpdate();
 void handleFileUpload();
 void handleFileRead();
 
-bool checkSecret();
 #endif

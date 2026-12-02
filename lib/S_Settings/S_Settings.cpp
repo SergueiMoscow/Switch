@@ -98,7 +98,8 @@ String S_Settings::stringReplace(String before)
 
   // Comfig admin
   stringReplace["CONFIG_USER"] = this->getSetting("Config_User", "admin");
-  stringReplace["CONFIG_PASS"] = this->getSetting("Config_Pass", "admin");
+  // Пустой по умолчанию: непустой Config_Pass включает авторизацию веб-интерфейса
+  stringReplace["CONFIG_PASS"] = this->getSetting("Config_Pass", "");
 #ifdef COMPONENT_WATT_COUNTER
   stringReplace["Period1_Begin"] = this->getSetting("Period1_Begin", "0");
   stringReplace["Period1_End"] = this->getSetting("Period1_End", "7");

@@ -5,38 +5,112 @@ File fsUploadFile;
 #define WIFI_JSON "/wifi.json"         // формат: {"SSID": "password", ...}
 #define SETTINGS_JSON "/settings.json" // прочие настройки со страницы /settings
 
-void replyOK() {
-  server.send(200, "text/plain", "");
+#define SECRET_FILE "/secret.txt"       // секрет для заголовка 'secret' (для сервера)
+#define AUTH_REALM "ESP-Switch"
+
+//------------------------- Авторизация -------------------------
+// Доступ разрешён, если выполнено одно из условий:
+//  - защита не настроена: нет ни Config_Pass в /settings.json, ни /secret.txt (как раньше);
+//  - заголовок 'secret' совпадает с содержимым /secret.txt (для сервера);
+//  - Basic auth: Config_User / Config_Pass из /settings.json (для браузера).
+// Функция ничего не отправляет клиенту — её можно звать и из загрузчика файлов.
+static bool isAuthorized()
+{
+  String secret = S_FS::exists(SECRET_FILE) ? S_FS::readFile(SECRET_FILE) : "";
+  secret.trim();
+
+  S_Settings settings;
+  settings.setSettingsFile(SETTINGS_JSON);
+  String user = settings.getSetting("Config_User", "admin");
+  String pass = settings.getSetting("Config_Pass", "");
+
+  if (secret.isEmpty() && pass.isEmpty())
+    return true; // защита не настроена
+
+  if (!secret.isEmpty() && server.hasHeader("secret") && server.header("secret") == secret)
+    return true;
+
+  if (!pass.isEmpty() && server.authenticate(user.c_str(), pass.c_str()))
+    return true;
+
+  return false;
+}
+
+// Проверяет доступ; если его нет — отвечает 401 и возвращает false.
+static bool requireAuth()
+{
+  if (isAuthorized())
+    return true;
+  Serial.println("Web: unauthorized request to " + server.uri());
+  server.requestAuthentication(BASIC_AUTH, AUTH_REALM);
+  return false;
+}
+
+// Обёртка для server.on(): обработчик вызывается только после авторизации
+static std::function<void(void)> withAuth(void (*handler)())
+{
+  return [handler]() {
+    if (requireAuth())
+      handler();
+  };
+}
+
+// Экранирование для вставки текста в HTML (имена и содержимое файлов)
+static String htmlEscape(const String& text)
+{
+  String out;
+  out.reserve(text.length() + 16);
+  for (unsigned int i = 0; i < text.length(); i++)
+  {
+    char c = text[i];
+    switch (c)
+    {
+      case '&': out += F("&amp;"); break;
+      case '<': out += F("&lt;"); break;
+      case '>': out += F("&gt;"); break;
+      case '"': out += F("&quot;"); break;
+      case '\'': out += F("&#39;"); break;
+      default: out += c;
+    }
+  }
+  return out;
+}
+
+// Финальный обработчик /upload (вызывается после handleFileUpload)
+static void uploadDone()
+{
+  if (!requireAuth())
+    return;
+  server.sendHeader("Location", "/spiffs");
+  server.send(303);
 }
 
 void handleFileUpload() {
-  Serial.println("handleFileUpload ");
-    String filename;
-    HTTPUpload& upload = server.upload();
-    Serial.print("Upload status: ");
-    Serial.println(upload.status);
-    if (upload.status == UPLOAD_FILE_START) {
-      filename = upload.filename;
-      Serial.print("Upload file start ");
-      Serial.println(filename);
-      if (!filename.startsWith("/")) filename = "/" + filename;
-      fsUploadFile = LittleFS.open(filename, "w");
-      if (!fsUploadFile) { Serial.print("Error creating file"); Serial.println(filename); }
-    } else if (upload.status == UPLOAD_FILE_WRITE) {
-      Serial.print("handleFileUpload Data: "); Serial.println(upload.currentSize);
-      if (fsUploadFile)
-      {
-        fsUploadFile.write(upload.buf, upload.currentSize);
-        Serial.println("Uploading: ");
-      }
-    } else if (upload.status == UPLOAD_FILE_END) {
-      Serial.println("Upload file end");
-      if (fsUploadFile)
-        fsUploadFile.close();
-      Serial.print("handleFileUpload Size: "); Serial.println(upload.totalSize);
-      server.sendHeader("Location", "/spiffs");
-      server.send(303);
+  HTTPUpload& upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    // Файл пишется ДО вызова uploadDone, поэтому доступ проверяем и здесь
+    if (!isAuthorized()) {
+      Serial.println("Upload rejected: unauthorized");
+      return; // fsUploadFile остаётся закрытым, данные не пишутся
     }
+    String filename = upload.filename;
+    if (!filename.startsWith("/")) filename = "/" + filename;
+    Serial.println("Upload file start " + filename);
+    fsUploadFile = LittleFS.open(filename, "w");
+    if (!fsUploadFile) {
+      Serial.println("Error creating file " + filename);
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (fsUploadFile) {
+      fsUploadFile.write(upload.buf, upload.currentSize);
+    }
+  } else if (upload.status == UPLOAD_FILE_END || upload.status == UPLOAD_FILE_ABORTED) {
+    if (fsUploadFile) {
+      fsUploadFile.close();
+    }
+    Serial.println("Upload end, size: " + String(upload.totalSize));
+    // Ответ отправляет uploadDone(). Раньше здесь тоже отправлялся ответ — получалось два.
+  }
 }
 
 
@@ -44,20 +118,22 @@ void handleFileUpload() {
 void webServerSetup()
 //-------------------------------------------
 {
-  // void S_Web::setup()
   Serial.println("WebServerSetup begin");
-  server.on("/", test);
-  server.on("/settings", webSettings);
-  server.on("/reset", webReset);
-  server.on("/wifi", webWifi);
-  server.on("/spiffs", webFSBrowser);
-  server.on("/style.css", webStyle);
-  server.on("/update", webUpdate);
-  server.on("/upload", HTTP_POST, replyOK, handleFileUpload);
-  server.on("/file", handleFileRead);
+  // Без этого server.hasHeader("secret") всегда false
+  server.collectHeaders("secret");
+
+  server.on("/", withAuth(test));
+  server.on("/settings", withAuth(webSettings));
+  server.on("/reset", withAuth(webReset));
+  server.on("/wifi", withAuth(webWifi));
+  server.on("/spiffs", withAuth(webFSBrowser));
+  server.on("/style.css", webStyle); // стиль отдаём без авторизации
+  server.on("/update", withAuth(webUpdate));
+  server.on("/upload", HTTP_POST, uploadDone, handleFileUpload);
+  server.on("/file", withAuth(handleFileRead));
   server.begin();
   Serial.println("Web server started");
-} // end webServerStart function
+}
 
 void webServerLoop()
 {
@@ -67,8 +143,9 @@ void webServerLoop()
 void test()
 {
   S_FS fs = S_FS();
-  JSONVar fileList = fs.listDir("/");
-  server.send(200, "text/plain", JSON.stringify(fileList));
+  // listDir уже возвращает JSON-строку. Раньше она ещё раз оборачивалась
+  // через JSONVar/JSON.stringify и приходила как строка в кавычках.
+  server.send(200, "application/json", fs.listDir("/"));
 }
 
 //---------------------webMenu--------------
@@ -162,14 +239,14 @@ void webFSBrowser()
     //  для 8266 интересный пример
     //  https://esp8266-arduinoide.ru/fswebserver/
     page_content += "Upload file ";
-    page_content += server.arg("filename");
+    page_content += htmlEscape(server.arg("filename"));
     Serial.println("File: " + server.arg("filename"));
     Serial.println("Upload: " + server.arg("upload"));
   }
   if (server.hasArg("NewFile"))
   {
     page_content += "NewFile ";
-    page_content += server.arg("NewItemName");
+    page_content += htmlEscape(server.arg("NewItemName"));
     File file = LittleFS.open(server.arg("NewItemName"), "w");
     if (!file)
     {
@@ -233,7 +310,7 @@ void webFSBrowser()
       page_content += "<tr><td>";
       if (file.isDirectory())
         page_content += "<b>";
-      page_content += (fileName);
+      page_content += htmlEscape(fileName);
       if (file.isDirectory())
         page_content += "</b>";
       page_content += "</td><td>";
@@ -241,15 +318,15 @@ void webFSBrowser()
       page_content += "</td>";
       // view
       page_content += "<td><a href=\"?view=";
-      page_content += file.name();
+      page_content += htmlEscape(file.name());
       page_content += "\"><button>View</button></a></td>";
       // edit
       page_content += "<td><a href=\"?edit=";
-      page_content += file.name();
+      page_content += htmlEscape(file.name());
       page_content += "\"><button>Edit</button></a></td>";
       // delete
       page_content += "<td><a href=\"?delete=";
-      page_content += file.name();
+      page_content += htmlEscape(file.name());
       page_content += "\"><button>Delete</button></a></td>";
 
       page_content += "</tr>";
@@ -274,7 +351,7 @@ void webFSBrowser()
       page_content += "<hr>";
       while (file.available())
       {
-        page_content += file.readString();
+        page_content += htmlEscape(file.readString());
         page_content += "<br>";
       }
       page_content += "<br>";
@@ -290,12 +367,12 @@ void webFSBrowser()
     if (file)
     {
       while (file.available())
-        page_content += file.readString();
+        page_content += htmlEscape(file.readString());
       file.close();
     }
     page_content += "</textarea><br>";
     page_content += "<input type='hidden' name='filename' value='";
-    page_content += server.arg("edit");
+    page_content += htmlEscape(server.arg("edit"));
     page_content += "'>";
     page_content += "<button name='save'>Save</button>";
     page_content += "<hr>";
@@ -486,40 +563,4 @@ void handleFileRead() {
 
   server.send(200, "text/plain", fileContent);
   Serial.println("Served file content from: " + filePath);
-}
-
-
-bool checkSecret() {
-  S_FS fs;
-  
-  // Если файла secret.txt нет, доступ открыт
-  if (!fs.exists("/secret.txt")) {
-      Serial.println("No secret.txt found, access allowed");
-      return true;
-  }
-
-  // Читаем содержимое secret.txt
-  String secretFromFile = S_FS::readFile("/secret.txt");
-  if (secretFromFile.length() == 0) {
-      Serial.println("Failed to read secret.txt or file is empty");
-      server.send(500, "text/plain", "Internal error: secret.txt is empty");
-      return false;
-  }
-
-  // Проверяем заголовок secret
-  if (!server.hasHeader("secret")) {
-      Serial.println("Missing 'secret' header");
-      server.send(401, "text/plain", "Unauthorized: Missing secret header");
-      return false;
-  }
-
-  String secretFromHeader = server.header("secret");
-  if (secretFromHeader != secretFromFile) {
-      Serial.println("Secret mismatch: Header=" + secretFromHeader + ", File=" + secretFromFile);
-      server.send(401, "text/plain", "Unauthorized: Invalid secret");
-      return false;
-  }
-
-  Serial.println("Secret matched, access granted");
-  return true;
 }

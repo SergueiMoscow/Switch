@@ -10,7 +10,7 @@
 static const char* const MY_SSID_PREFIXES[] = {"Test1", "Test2", "Test3"};
 
 #define AP_SSID "ESPsoftAP_01"
-#define AP_PASS "pass-to-soft-AP"
+#define AP_PASS_DEFAULT "pass-to-soft-AP" // переопределяется ключом AP_Pass в /settings.json
 
 static const unsigned long CONNECT_TIMEOUT_MS = 15000;        // ожидание подключения к одной сети
 static const unsigned long STA_RESCAN_INTERVAL_MS = 60000;    // без связи: полный пересканирование раз в минуту
@@ -202,7 +202,18 @@ bool S_WiFi::startAccessPoint()
   mode = MODE_AP;
   wasConnected = false;
   lastAttempt = millis();
-  bool result = WiFi.softAP(AP_SSID, AP_PASS);
+  // Пароль по умолчанию лежит в открытом репозитории — лучше задать свой в /settings.json
+  String apPass = AP_PASS_DEFAULT;
+  StaticJsonDocument<1024> settings;
+  if (S_FS::exists("/settings.json") && S_FS::readJsonFile("/settings.json", settings))
+  {
+    String custom = settings["AP_Pass"] | "";
+    if (custom.length() >= 8) // WPA2 требует минимум 8 символов
+      apPass = custom;
+    else if (custom.length() > 0)
+      Serial.println("WiFi: AP_Pass shorter than 8 chars, using default");
+  }
+  bool result = WiFi.softAP(AP_SSID, apPass.c_str());
   if (result)
   {
     Serial.print("WiFi: AP created: ");
