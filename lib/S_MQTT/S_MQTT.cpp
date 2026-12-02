@@ -231,7 +231,11 @@ String S_MQTT::getSubscribeString() {
 }
 
 void S_MQTT::setRootTopic() {
-    globalSettings.setSettingsFile(GLOBAL_SETTINGS_FILE);
+    S_JsonSettings globalSettings;
+    if (!globalSettings.setSettingsFile(GLOBAL_SETTINGS_FILE)) {
+        // Как и раньше: без global.json топик не настроен
+        S_Mode::setConfigMQTTMode("No valid global.json");
+    }
     String object = globalSettings.getSetting("object", "default");
     String room = globalSettings.getSetting("room", "default");
     String device = globalSettings.getSetting("device", "default");

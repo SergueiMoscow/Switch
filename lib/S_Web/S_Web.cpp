@@ -19,7 +19,7 @@ static bool isAuthorized()
   String secret = S_FS::exists(SECRET_FILE) ? S_FS::readFile(SECRET_FILE) : "";
   secret.trim();
 
-  S_Settings settings;
+  S_JsonSettings settings;
   settings.setSettingsFile(SETTINGS_JSON);
   String user = settings.getSetting("Config_User", "admin");
   String pass = settings.getSetting("Config_Pass", "");
@@ -181,7 +181,7 @@ void webSettings()
 //-------------------------------------------
 {
   // S_FS fs = S_FS();
-  S_Settings settings = S_Settings();
+  S_JsonSettings settings;
   // Не wifi.json! Там словарь SSID -> пароль, и лишние ключи S_WiFi принял бы за сети.
   settings.setSettingsFile(SETTINGS_JSON);
   String output = "";
@@ -384,7 +384,7 @@ void webFSBrowser()
 void webWifi()
 //-------------------------------------------
 {
-  S_Settings settings = S_Settings();
+  S_JsonSettings settings;
   settings.setSettingsFile(WIFI_JSON);
   String output = "";
   if (server.hasArg("ssid") && server.hasArg("wifi_pass") && server.arg("ssid").length() > 0)
@@ -441,9 +441,8 @@ void webUpdate() {
 
   Serial.println("WebUpdate");
   String html = S_FS::readFile("header.htm");
-  JSONVar otaSettings = JSON.parse(S_FS::readFile("ota.json"));
-  String module_type = S_Settings::delQuotes(otaSettings["type"]);
-  String url_update = S_Settings::delQuotes(otaSettings["url_update"]);
+  String module_type = S_OTA::module_type;
+  String url_update = S_OTA::urlUpdate;
   String version = S_OTA::getBuildVersion();
   html += "<title>";
   html += module_type;

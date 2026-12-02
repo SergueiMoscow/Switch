@@ -1,116 +1,105 @@
 #include "S_OTA.h"
-#include <iostream>
 
-  void S_OTA::loadConfig()
+void S_OTA::loadConfig()
+{
+  StaticJsonDocument<512> doc;
+  if (!S_FS::exists(OTA_JSON) || !S_FS::readJsonFile(OTA_JSON, doc))
   {
-    if (!S_FS::exists("ota.json"))
-    {
-      S_Mode::setConfigOTAMode("No ota.json found");
-      return;
-    }
-    otaSettings = JSON.parse(S_FS::readFile("ota.json"));
-    checkPeriod = otaSettings["period"];
-    module_type = S_Settings::delQuotes(otaSettings["type"]);
-    Serial.print("Check updates every ");
-    Serial.print(checkPeriod);
-    Serial.println(" seconds (module" + module_type + ")");
+    S_Mode::setConfigOTAMode("No valid ota.json found");
+    return;
   }
-
-  //------------------------------autoUpdate-------------
-  void S_OTA::autoUpdate()
+  checkPeriod = doc["period"] | 86400UL;
+  module_type = doc["type"] | "";
+  urlUpdate = doc["url_update"] | "";
+  if (module_type.isEmpty() || urlUpdate.isEmpty())
   {
-    Serial.println("Begin autoupdate");
-    // TODO: Не нужен ???
-    String add_parameter = "";
-    if (!S_FS::exists("ota.json")) {
-      S_Mode::setConfigOTAMode("No ota.json found (autoUpdate)");
-      return;
-    }
-    JSONVar otaSettings = JSON.parse(S_FS::readFile("ota.json"));
-    String serverVersion = getServerVersion(add_parameter);
-    String buildVersion = getBuildVersion();
-    String update_url = S_Settings::delQuotes(otaSettings["url_update"]);
-    WiFiClient wifiClient;
-    Serial.println("Server " + serverVersion +" local: " + buildVersion);
-    // Если разница между версиями более 10 минут, то грузим
-    if (serverVersion > buildVersion)
-    {
-      Serial.print("AutoUpdate Server version:");
-      Serial.println(serverVersion);
-      Serial.print("AutoUpdate Build version:");
-      Serial.println(buildVersion);
-      Serial.println(update_url);
-      String url_new_version = update_url + "/get_bin/" + S_Settings::delQuotes(otaSettings["type"]);
-      // String s = S_Settings::delQuotes(otaSettings["url_log"]);
-      // s += "&log=";
-      // s += String(S_Common::S_Common::getUTime() - lastCheckUpdate);
-// #ifdef ESP8266
-      Serial.println("Executing update: " + url_new_version);
-
-      ESPhttpUpdate.onStart(update_started);
-      ESPhttpUpdate.onEnd(update_finished);
-      ESPhttpUpdate.onProgress(update_progress);
-      ESPhttpUpdate.onError(update_error);
-
-      t_httpUpdate_return ret = ESPhttpUpdate.update(wifiClient, url_new_version.c_str());
-      Serial.print("Ret(update): ");
-      Serial.println(ret);
-// #endif
-// #ifdef ESP32
-//       t_httpUpdate_return ret = httpUpdate.update(wifiClient, update_url.c_str());
-// #endif
-    switch (ret) {
-      case HTTP_UPDATE_FAILED: Serial.printf("HTTP_UPDATE_FAILD Error (%d): %s\n", ESPhttpUpdate.getLastError(), ESPhttpUpdate.getLastErrorString().c_str()); break;
-
-      case HTTP_UPDATE_NO_UPDATES: Serial.println("HTTP_UPDATE_NO_UPDATES"); break;
-
-      case HTTP_UPDATE_OK: Serial.println("HTTP_UPDATE_OK"); {
-        // Если сохранять версию в файле
-        // File file = LittleFS.open("version", "w");
-        // file.print(serverVersion);
-        // file.close();
-        break;
-      }
-    }
-    }
-    lastCheckUpdate = S_Common::S_Common::getUTime();
+    S_Mode::setConfigOTAMode("ota.json: 'type' or 'url_update' is empty");
+    return;
   }
+  configLoaded = true;
+  Serial.println("OTA: check updates every " + String(checkPeriod) + " seconds (module " + module_type + ")");
+}
 
-
-  //------------------------------getServerVersion-------------
-  String S_OTA::getServerVersion(String get_parameter)
+//------------------------------autoUpdate-------------
+void S_OTA::autoUpdate()
+{
+  Serial.println("Begin autoupdate");
+  lastCheckUpdate = S_Common::S_Common::getUTime();
+  if (!configLoaded)
   {
-    WiFiClient wifiClient;
-    HTTPClient http;
-    JSONVar otaSettings = JSON.parse(S_FS::readFile("ota.json"));
-    // String url_string = S_Settings::delQuotes(otaSettings["url_update"]) + "?info=true&module=" + module_type;
-    String url_string = S_Settings::delQuotes(otaSettings["url_update"]) + "/get_info/" + S_Settings::delQuotes(otaSettings["type"]);
-    url_string += get_parameter;
-    http.begin(wifiClient, url_string);
-    Serial.println("GetServerVersion from " + url_string);
-    int httpCode = http.GET();
-    if (httpCode > 0) {
-      // file found at server
-      if (httpCode == HTTP_CODE_OK) {
-        String playload = http.getString();
-        JSONVar response = JSON.parse(playload); 
-        String version = response["version"];
-        http.end();
-        return version;
-      } // httpCode ok
-      else
-      {
-        Serial.println("HTTP ERROR: " + (String)httpCode);
-      }
-    }
-    http.end();
+    S_Mode::setConfigOTAMode("No ota.json found (autoUpdate)");
+    return;
+  }
+  String serverVersion = getServerVersion("");
+  String buildVersion = getBuildVersion();
+  Serial.println("Server " + serverVersion + " local: " + buildVersion);
+  // Версии вида YYMMDD_HH сравниваются как строки
+  if (serverVersion == "0" || serverVersion <= buildVersion)
+    return;
+
+  String url_new_version = urlUpdate + "/get_bin/" + module_type;
+  Serial.println("Executing update: " + url_new_version);
+
+  ESPhttpUpdate.onStart(update_started);
+  ESPhttpUpdate.onEnd(update_finished);
+  ESPhttpUpdate.onProgress(update_progress);
+  ESPhttpUpdate.onError(update_error);
+
+  WiFiClient wifiClient;
+  t_httpUpdate_return ret = ESPhttpUpdate.update(wifiClient, url_new_version);
+  switch (ret) {
+    case HTTP_UPDATE_FAILED:
+      Serial.printf("HTTP_UPDATE_FAILED Error (%d): %s\n", ESPhttpUpdate.getLastError(), ESPhttpUpdate.getLastErrorString().c_str());
+      break;
+    case HTTP_UPDATE_NO_UPDATES:
+      Serial.println("HTTP_UPDATE_NO_UPDATES");
+      break;
+    case HTTP_UPDATE_OK:
+      Serial.println("HTTP_UPDATE_OK"); // обычно сюда не доходим: устройство перезагружается
+      break;
+  }
+}
+
+//------------------------------getServerVersion-------------
+// Возвращает версию с сервера или "0" при ошибке
+String S_OTA::getServerVersion(const String& get_parameter)
+{
+  if (!configLoaded)
     return "0";
+  WiFiClient wifiClient;
+  HTTPClient http;
+  String url_string = urlUpdate + "/get_info/" + module_type + get_parameter;
+  Serial.println("GetServerVersion from " + url_string);
+  if (!http.begin(wifiClient, url_string))
+    return "0";
+
+  String version = "0";
+  int httpCode = http.GET();
+  if (httpCode == HTTP_CODE_OK)
+  {
+    StaticJsonDocument<256> response;
+    DeserializationError error = deserializeJson(response, http.getString());
+    if (!error && !response["version"].isNull())
+      version = response["version"].as<String>();
+    else
+      Serial.println("OTA: invalid version response");
   }
+  else
+  {
+    Serial.println("HTTP ERROR: " + String(httpCode));
+  }
+  http.end();
+  return version;
+}
 
 String S_OTA::getBuildVersion()
 {
-  String file_build_version = S_FS::readFile("version");
-  // Версия, сформированная при компиляции
+  String file_build_version = S_FS::exists("/version") ? S_FS::readFile("/version") : "";
+#ifdef FW_BUILD_VERSION
+  // Задаётся скриптом scripts/fw_version.py при каждой сборке
+  String build_version = FW_BUILD_VERSION;
+#else
+  // Запасной вариант: время компиляции этого файла
   String build_version = String(BUILD_YEAR - 2000);
   if (BUILD_MONTH < 10) build_version += "0";
   build_version += String(BUILD_MONTH);
@@ -119,8 +108,9 @@ String S_OTA::getBuildVersion()
   build_version += "_";
   if (BUILD_HOUR < 10) build_version += "0";
   build_version += String(BUILD_HOUR);
+#endif
   if (file_build_version != build_version) {
-      File file = LittleFS.open("version", "w");
+      File file = LittleFS.open("/version", "w");
       file.print(build_version);
       file.close();
   }
@@ -129,10 +119,12 @@ String S_OTA::getBuildVersion()
 
 void S_OTA::loop()
 {
+  // До синхронизации времени интервал считать не от чего
+  if (!S_Common::S_Common::timeSynced)
+    return;
   unsigned long currentTime = S_Common::S_Common::getUTime();
   if (currentTime - lastCheckUpdate > checkPeriod) {
     autoUpdate();
-    lastCheckUpdate = S_Common::S_Common::getUTime();
   }
 }
 

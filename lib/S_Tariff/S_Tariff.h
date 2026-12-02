@@ -2,7 +2,7 @@
 #define S_TARIFF_H
 
 #include <Arduino.h>
-#include <Arduino_JSON.h>
+#include <ArduinoJson.h>
 #include "S_Common.h"
 #include "S_Relay.h"
 

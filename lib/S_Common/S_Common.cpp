@@ -11,7 +11,7 @@ namespace S_Common
 
     bool S_Common::setUTime()
     {
-        S_Settings timeSettings = S_Settings();
+        S_JsonSettings timeSettings;
         timeSettings.setSettingsFile("/time.json");
         String local = timeSettings.getSetting("local", "");
         String remote = timeSettings.getSetting("remote", "");

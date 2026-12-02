@@ -1,27 +1,34 @@
+#ifndef _S_OTA_
+#define _S_OTA_
+
 #include <Arduino.h>
-#include <Arduino_JSON.h>
+#include <ArduinoJson.h>
 #include <WiFiClient.h>
 #include <ESP8266HTTPClient.h>
 #include <ESP8266httpUpdate.h>
 #include "S_FS.h"
-#include "S_Settings.h"
+#include "S_Mode.h"
 #include "buildTime.h"
 #include "S_Common.h"
-#ifndef _S_OTA_
-#define _S_OTA_
+
+#define OTA_JSON "/ota.json"
+
 class S_OTA
 {
     public:
-        static inline unsigned long checkPeriod;
-        static void autoUpdate();
-        static String getBuildVersion();
-        static inline String module_type;
         static void loadConfig();
         static void loop();
-        static String getServerVersion(String add_parameter);
+        static void autoUpdate();
+        static String getBuildVersion();
+        static String getServerVersion(const String& add_parameter);
+
+        // Значения из /ota.json
+        static inline bool configLoaded = false;
+        static inline unsigned long checkPeriod = 86400; // секунды
+        static inline String module_type;
+        static inline String urlUpdate;
     private:
-        static inline JSONVar otaSettings;
-        static inline unsigned long lastCheckUpdate;
+        static inline unsigned long lastCheckUpdate = 0;
 };
 
 void update_started();

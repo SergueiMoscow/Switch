@@ -2,21 +2,14 @@
 #include <ESP8266HTTPClient.h>
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h> // HTTPS library 
-#include "S_Settings.h"
+#include "S_JsonSettings.h"
 #include "TimeLib.h"
-#include <Arduino_JSON.h>
 #include <time.h>
 #include <buildTime.h>
 #include <ArduinoJson.h>
 
 #ifndef _S_Common_
 #define _S_Common_
-#define YEAR 0
-#define MONTH 1
-#define DAY 2
-#define HOUR 3
-#define MIN 4
-#define SEC 5
 
 
 namespace S_Common

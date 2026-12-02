@@ -26,8 +26,6 @@ struct MQTTConfig {
 
 class S_MQTT {
 private:
-    S_JsonSettings mqttSettings;
-    S_JsonSettings globalSettings;
     PubSubClient* mqttClient;
     S_Devices* devices;
     MQTTConfig activeConfig;
