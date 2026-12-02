@@ -12,10 +12,18 @@ S_Devices::S_Devices() {
     buzzerInitialized = false;
     tariffInstance = new S_Tariff(relayInstance);
     triggerCount = 0;
-    setupModules();
+    modulesInitialized = false;
+    // setupModules() здесь НЕ вызывается: объект глобальный, конструктор
+    // выполняется до setup() — до Serial.begin(), S_Mode::begin() и т.п.
+    // Инициализация железа и чтение файлов — только из setup().
 }
 
 void S_Devices::setupModules() {
+    if (modulesInitialized) {
+        Serial.println("S_Devices::setupModules: already initialized, skipped");
+        return;
+    }
+    modulesInitialized = true;
     S_FS fs;
     if (fs.exists("/devices.json")) {
 
@@ -156,42 +164,31 @@ void S_Devices::initBuzzer(const JsonObject& device) {
 }
 
 float S_Devices::getTemperature(const String& deviceName, const String& sensorName) {
-    if (dsInitialized && dsInstance != nullptr && deviceName == dsConfig.name) {
-        float* temperatures = dsInstance->getTemperature();
-        for (int i = 0; i < dsConfig.sensorCount; i++) {
-            if (dsConfig.sensors[i].name == sensorName) {
-                return temperatures[i];
-            }
-        }
-        Serial.println("Sensor " + sensorName + " not found in device " + deviceName);
+    JsonVariantConst value = sensorCache[deviceName][sensorName];
+    if (value.isNull()) {
+        Serial.println("Device " + deviceName + " / sensor " + sensorName + " not found");
         return NAN;
     }
-    if (dhtInitialized && dhtInstance != nullptr && deviceName == dhtConfig.name && sensorName == "temperature") {
-        return dhtInstance->getTemperature();
-    }
-    Serial.println("Device " + deviceName + " not found or unsupported sensor " + sensorName);
-    return NAN;
+    return value.as<float>();
 }
 
 DynamicJsonDocument S_Devices::getJsonRelayValuesForPublish() {
     return relayInstance->getJsonRelayValuesForPublish();
 }
 
-DynamicJsonDocument S_Devices::getJsonSensorValuesForPublish() {
-    DynamicJsonDocument doc(512);
-    JsonObject result = doc.to<JsonObject>();
+// Опрос железа. DS18B20 блокирует ~750 мс, поэтому вызывается только из loop() по таймеру.
+void S_Devices::readSensors() {
+    sensorCache.clear();
+    JsonObject result = sensorCache.to<JsonObject>();
 
     if (dsInitialized && dsInstance != nullptr) {
         float* temperatures = dsInstance->getTemperature();
+        int found = dsInstance->getSensorsCount();
         JsonObject sensorValues = result.createNestedObject(dsConfig.name);
-        if (temperatures == nullptr) {
-            for (int i = 0; i < dsConfig.sensorCount; i++) {
-                sensorValues[dsConfig.sensors[i].name] = NAN;
-            }
-        } else {
-            for (int i = 0; i < dsConfig.sensorCount; i++) {
-                sensorValues[dsConfig.sensors[i].name] = temperatures[i];
-            }
+        for (int i = 0; i < dsConfig.sensorCount; i++) {
+            // Датчиков на шине может оказаться меньше, чем описано в конфиге
+            bool available = (temperatures != nullptr && i < found);
+            sensorValues[dsConfig.sensors[i].name] = available ? temperatures[i] : NAN;
         }
     }
 
@@ -209,7 +206,13 @@ DynamicJsonDocument S_Devices::getJsonSensorValuesForPublish() {
         mqValues["gas_ppm"] = mqInstance->getPPM();
     }
 
-    return doc;
+    if (sensorCache.overflowed()) {
+        Serial.println("S_Devices: sensorCache overflowed, increase its size");
+    }
+}
+
+DynamicJsonDocument S_Devices::getJsonSensorValuesForPublish() {
+    return sensorCache; // копия последних показаний, железо не трогаем
 }
 
 void S_Devices::callback(const String& topic, const String& value) {
@@ -244,7 +247,9 @@ void S_Devices::buzzerLoop() {
                                 (trigger.condition == "below" && value < trigger.threshold);
             if (conditionMet) {
                 shouldBeActive = true;
-                Serial.println("Buzzer trigger met: " + trigger.device + " " + trigger.parameter + " = " + String(value));
+                if (!buzzerInstance->isActive()) {
+                    Serial.println("Buzzer trigger met: " + trigger.device + " " + trigger.parameter + " = " + String(value));
+                }
                 break;
             }
         }
@@ -258,10 +263,24 @@ void S_Devices::buzzerLoop() {
 }
 
 int S_Devices::loop() {
-    int relayResult = relayInstance->loop();
+    int changes = relayInstance->loop();
+
+    unsigned long nowMs = millis();
+    if (!sensorsEverRead || nowMs - lastSensorRead >= SENSOR_READ_INTERVAL_MS) {
+        lastSensorRead = nowMs;
+        sensorsEverRead = true;
+        readSensors();
+        DynamicJsonDocument relayValues = getJsonRelayValuesForPublish();
+        int automationChanges = processAutomation(sensorCache, relayValues);
+        if (automationChanges > 0) {
+            Serial.println("Automation triggered " + String(automationChanges) + " changes");
+            changes += automationChanges;
+        }
+    }
+
     buzzerLoop();
-    tariffInstance->loop();
-    return relayResult;
+    changes += tariffInstance->loop();
+    return changes;
 }
 
 DynamicJsonDocument S_Devices::getJsonAllValuesForPublish() {
@@ -285,7 +304,7 @@ DynamicJsonDocument S_Devices::getJsonAllValuesForPublish() {
     return doc;
 }
 
-int S_Devices::processAutomation(DynamicJsonDocument& sensorValues, DynamicJsonDocument& relayValues, void (*publish)(const String&, const String&)) {
+int S_Devices::processAutomation(const JsonDocument& sensorValues, const JsonDocument& relayValues) {
     int result = 0;
     for (int i = 0; i < triggerCount; i++) {
         if (!triggers[i].active) continue;
@@ -304,15 +323,9 @@ int S_Devices::processAutomation(DynamicJsonDocument& sensorValues, DynamicJsonD
         if (relay) {
             int relayIdx = relayInstance->getRelayByPin(S_Common::getPin(relay->pin));
             if (relayIdx != -1) {
+                // Публикация нового состояния — забота вызывающего (main → MQTT)
                 relayInstance->changeRelay(relayIdx, triggers[i].action, "automation");
                 result++;
-
-                if (publish) {
-                    String topic = "device/relay/" + triggers[i].relayName;
-                    String payload = triggers[i].action;
-                    publish(topic, payload);
-                    Serial.println("Automation: Published " + topic + " = " + payload);
-                }
             }
         }
     }

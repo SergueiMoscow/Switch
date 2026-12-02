@@ -79,6 +79,15 @@ private:
     bool dhtInitialized;
     bool mqInitialized;
     bool buzzerInitialized;
+    bool modulesInitialized;
+
+    // Последние показания датчиков. Обновляются в loop() раз в SENSOR_READ_INTERVAL_MS,
+    // всё остальное (MQTT, автоматика, буззер) берёт значения отсюда, а не из железа.
+    static const unsigned long SENSOR_READ_INTERVAL_MS = 10000;
+    DynamicJsonDocument sensorCache{512};
+    unsigned long lastSensorRead = 0;
+    bool sensorsEverRead = false;
+    void readSensors();
 
     void initDS18B20(const JsonObject& device);
     void initDHT(const JsonObject& device);
@@ -93,11 +102,15 @@ public:
     float getTemperature(const String& deviceName, const String& sensorName);
     DynamicJsonDocument getJsonRelayValuesForPublish();
     void callback(const String& topic, const String& value);
+    // Таймеры реле, опрос датчиков, автоматика, буззер, тарифы.
+    // Работает независимо от MQTT и Wi-Fi. Возвращает число изменений состояния
+    // реле (если > 0 — стоит опубликовать состояние).
     int loop();
     DynamicJsonDocument getJsonSensorValuesForPublish();
     void setupModules();
     DynamicJsonDocument getJsonAllValuesForPublish();
-    int processAutomation(DynamicJsonDocument& sensorValues, DynamicJsonDocument& relayValues, void (*publish)(const String&, const String&));
+    // Возвращает число переключённых реле
+    int processAutomation(const JsonDocument& sensorValues, const JsonDocument& relayValues);
 };
 
 #endif

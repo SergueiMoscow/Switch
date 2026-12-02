@@ -1,86 +1,72 @@
 #include "S_Mode.h"
 
-// Инициализация статических переменных
-DeviceMode S_Mode::mode = MODE_NORMAL;
+uint8_t S_Mode::problems = 0;
 String S_Mode::cause = "";
 const char* S_Mode::modeFile = "/mode.json";
 
-// Метод инициализации
+// Файловая система должна быть уже смонтирована (S_FS::begin() в setup)
 void S_Mode::begin() {
-    S_FS::begin();          // Инициализация файловой системы
-    setNormalMode("Ok");       // Загрузка текущего режима из файла
+    setNormalMode("Ok");
 }
 
-// Получить текущий режим
 DeviceMode S_Mode::getCurrentMode() {
-    if (S_FS::exists(modeFile)) {
-        String content = S_FS::readFile(modeFile);
-        DynamicJsonDocument doc(1024);
-        DeserializationError error = deserializeJson(doc, content);
-        if (!error) {
-            mode = static_cast<DeviceMode>(doc["mode"].as<int>());
-            cause = doc["cause"].as<String>();
-        } else {
-            Serial.println("Ошибка десериализации JSON: " + String(error.c_str()));
-            // Можно установить режим по умолчанию или обработать ошибку иначе
-            mode = MODE_NORMAL;
-            cause = "Deserialization error";
-        }
-    } else {
-        // Файл не существует, использовать значения по умолчанию
-        mode = MODE_NORMAL;
-        cause = "";
-        saveModeToFile(); // Опционально: сохранить режим по умолчанию
-    }
-//    Serial.println("Текущий режим: " + String(mode) + " причина: " + cause);
-    return mode;
+    if (problems & PROBLEM_WIFI) return MODE_CONFIG_WIFI;
+    if (problems & PROBLEM_MQTT) return MODE_CONFIG_MQTT;
+    if (problems & PROBLEM_OTA)  return MODE_CONFIG_OTA;
+    return MODE_NORMAL;
 }
 
-// Установить режим CONFIG_WIFI
+String S_Mode::getCause() {
+    return cause;
+}
+
+void S_Mode::setProblem(uint8_t flag, const String& newCause) {
+    if (problems & flag) return; // уже отмечено — не пишем во флеш повторно
+    problems |= flag;
+    cause = newCause;
+    Serial.println("S_Mode: mode " + String(getCurrentMode()) + ", cause: " + cause);
+    saveModeToFile();
+}
+
+void S_Mode::clearProblem(uint8_t flag, const String& newCause) {
+    if (!(problems & flag)) return;
+    problems &= ~flag;
+    cause = newCause;
+    Serial.println("S_Mode: mode " + String(getCurrentMode()) + ", cause: " + cause);
+    saveModeToFile();
+}
+
 void S_Mode::setConfigWifiMode(const String& newCause) {
-    if (mode > MODE_CONFIG_WIFI) {
-        mode = MODE_CONFIG_WIFI;
-        cause = newCause;
-        saveModeToFile();
-    }
+    setProblem(PROBLEM_WIFI, newCause);
 }
 
-// Установить режим CONFIG_MQTT
 void S_Mode::setConfigMQTTMode(const String& newCause) {
-    if (mode > MODE_CONFIG_MQTT) {
-        mode = MODE_CONFIG_MQTT;
-        cause = newCause;
-        saveModeToFile();
-    }
+    setProblem(PROBLEM_MQTT, newCause);
 }
 
-// Установить режим CONFIG_OTA
 void S_Mode::setConfigOTAMode(const String& newCause) {
-    if (mode > MODE_CONFIG_OTA) {
-        mode = MODE_CONFIG_OTA;
-        cause = newCause;
-        saveModeToFile();
-    }
+    setProblem(PROBLEM_OTA, newCause);
 }
 
-// Установить режим NORMAL
 void S_Mode::setNormalMode(const String& newCause) {
-    mode = MODE_NORMAL;
+    problems = 0;
     cause = newCause;
     saveModeToFile();
 }
 
-// Сохранить текущий режим и причину в файл
+void S_Mode::clearConfigWifiMode(const String& newCause) {
+    clearProblem(PROBLEM_WIFI, newCause);
+}
+
 void S_Mode::saveModeToFile() {
-    DynamicJsonDocument doc(1024);
-    doc["mode"] = static_cast<int>(mode);
+    StaticJsonDocument<256> doc;
+    doc["mode"] = static_cast<int>(getCurrentMode());
+    doc["problems"] = problems;
     doc["cause"] = cause;
 
     String output;
     serializeJson(doc, output);
-    bool success = S_FS::writeFile(modeFile, output.c_str());
-    if (!success) {
+    if (!S_FS::writeFile(modeFile, output.c_str())) {
         Serial.println("Ошибка записи в файл режима");
-        // Можно обработать ошибку, например, повторить попытку или сохранить в другом месте
     }
 }

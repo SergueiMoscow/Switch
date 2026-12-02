@@ -2,7 +2,7 @@
 #define S_TARIFF_H
 
 #include <Arduino.h>
-#include <Arduino_JSON.h>
+#include <ArduinoJson.h>
 #include "S_Common.h"
 #include "S_Relay.h"
 
@@ -26,7 +26,7 @@ private:
 public:
     S_Tariff(S_Relay* relayInst);
     void setup(const JsonObject& config);
-    void loop();
+    int loop(); // число переключённых реле
     DynamicJsonDocument getJsonTariffValuesForPublish();
 };
 

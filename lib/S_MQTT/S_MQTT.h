@@ -1,8 +1,6 @@
 #ifndef _S_MQTT_
 #define _S_MQTT_
 
-#define MQTT_MAX_PACKET_SIZE 4096
-
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
@@ -11,7 +9,7 @@
 #include "S_FS.h"
 #include "S_Devices.h"
 #include "S_Common.h"
-#include <TimeLib.h>
+#include <ESP8266HTTPClient.h>
 
 #define MQTT_SETTINGS_FILE "/mqtt.json"
 #define GLOBAL_SETTINGS_FILE "/global.json"
@@ -28,8 +26,6 @@ struct MQTTConfig {
 
 class S_MQTT {
 private:
-    S_JsonSettings mqttSettings;
-    S_JsonSettings globalSettings;
     PubSubClient* mqttClient;
     S_Devices* devices;
     MQTTConfig activeConfig;
@@ -50,7 +46,6 @@ public:
     void loop();
     String getSubscribeString();
     void connect();
-    bool sendTimeRequest();
     void publishStartupInfo();
 };
 

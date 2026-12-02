@@ -1,47 +1,33 @@
+#ifndef _S_Common_
+#define _S_Common_
+
 #include <Arduino.h>
-#include <ESP8266HTTPClient.h>
-#include <WiFiClient.h>
-#include <WiFiClientSecure.h> // HTTPS library 
-#include "S_Settings.h"
-#include "TimeLib.h"
-#include <Arduino_JSON.h>
 #include <time.h>
 #include <buildTime.h>
 #include <ArduinoJson.h>
-
-#ifndef _S_Common_
-#define _S_Common_
-#define YEAR 0
-#define MONTH 1
-#define DAY 2
-#define HOUR 3
-#define MIN 4
-#define SEC 5
-// #define MILLIS_CHECK_TIME 60*60*1000
-#define MILLIS_CHECK_TIME  10000
-
+#include "S_FS.h"
 
 namespace S_Common
 {
     class S_Common
     {
-        private:
-        static String deleteQuotes(String);
-        
         public:
-        static String getURL(String url);
-        static void setUTime();
+        // Запускает синхронизацию времени по SNTP с настройками из /time.json.
+        // Не блокирует: SNTP сам получит время, когда появится сеть,
+        // и дальше будет пересинхронизироваться периодически.
+        static void startTimeSync();
+        // Устанавливает время вручную (например, из MQTT /set/time).
+        // Возвращает false, если значение неправдоподобно.
+        static bool setUnixTime(time_t unixtime);
+        // Текущее время UTC, секунды Unix
         static unsigned long getUTime();
-        static bool checkTime(String url, bool force);
+        // Локальное время: type "D" — дата, "T" — время, иначе дата и время
         static String getTime(String type);
         static String getTime();
-        static String generate_uuid_v4();
-        static String extractHost(const String& url);
-        static long utcOffset;
+        // Локальное время в виде struct tm; false, если время ещё не получено
+        static bool getLocalTime(struct tm& result);
+        static volatile bool timeSynced;  // время хотя бы раз успешно получено
     };
-    void commonLoop();
     int getPin(const String& pinStr);
-    static long parseUtcOffset(const String& offsetStr);
-
 }
 #endif

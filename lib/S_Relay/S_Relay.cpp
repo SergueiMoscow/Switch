@@ -3,8 +3,8 @@
 S_Relay::S_Relay() {
     numRelays = 0;
     for (int i = 0; i < MAX_RELAYS; i++) {
-        relayTurnedOn[i] = 0;
-        relayTurnOff[i] = 0;
+        relayOnSince[i] = 0;
+        relayTimerMs[i] = 0;
     }
 }
 
@@ -42,7 +42,12 @@ void S_Relay::changeRelay(int relay, const String& value, const String& caller) 
     int onValue = (relays[relay].on == "LOW") ? LOW : HIGH;
     int offValue = (onValue == LOW) ? HIGH : LOW;
     digitalWrite(pin, (value == "on") ? onValue : offValue);
-    Serial.println("Set " + String(pin) + " to " + String(digitalRead(pin)));
+    if (value != "on") {
+        // Выключенному реле таймер не нужен, иначе старый таймер
+        // мог бы выключить реле, которое потом включили автоматика или тариф.
+        clearOffTimer(relay);
+    }
+    Serial.println("Set " + String(pin) + " to " + String(digitalRead(pin)) + " (" + caller + ")");
 }
 
 DynamicJsonDocument S_Relay::getJsonRelayValuesForPublish() {
@@ -70,15 +75,36 @@ RelayConfig* S_Relay::getRelayByName(const String& name) {
     return nullptr;
 }
 
-void S_Relay::setTimeToTurnOff(int relay, unsigned long sec, const RelayConfig& config) {
+// sec — запрошенное время работы (0 = «просто включить»).
+// Итоговая длительность ограничивается max_on из конфига (0 = без ограничения).
+void S_Relay::startOffTimer(int relay, unsigned long sec) {
     if (relay < 0 || relay >= numRelays) {
-        Serial.println("Invalid relay index in setTimeToTurnOff: " + String(relay));
+        Serial.println("Invalid relay index in startOffTimer: " + String(relay));
         return;
     }
-    unsigned long currentTime = S_Common::S_Common::getUTime();
-    unsigned long maxSec = (sec == 0) ? config.maxOn : min(sec, (unsigned long)config.maxOn);
-    relayTurnOff[relay] = currentTime + maxSec;
-    Serial.println("SetTimeToTurnOff: Turn off at " + String(relayTurnOff[relay]) + " now " + String(now()));
+    unsigned long maxOn = relays[relay].maxOn > 0 ? (unsigned long)relays[relay].maxOn : 0;
+    unsigned long duration;
+    if (sec == 0) {
+        duration = maxOn;
+    } else if (maxOn == 0) {
+        duration = sec;
+    } else {
+        duration = min(sec, maxOn);
+    }
+
+    if (duration == 0) {
+        clearOffTimer(relay);
+        Serial.println("Relay " + String(relay) + ": no off timer");
+        return;
+    }
+    relayOnSince[relay] = millis();
+    relayTimerMs[relay] = duration * 1000UL;
+    Serial.println("Relay " + String(relay) + ": turn off in " + String(duration) + " s");
+}
+
+void S_Relay::clearOffTimer(int relay) {
+    if (relay < 0 || relay >= numRelays) return;
+    relayTimerMs[relay] = 0;
 }
 
 void S_Relay::callback(const String& topic, const String& value, const String& (*getDeviceNameFromTopic)(const String&)) {
@@ -104,26 +130,23 @@ void S_Relay::callback(const String& topic, const String& value, const String& (
 
     if (upperValue == "ON") {
         changeRelay(relayIdx, "on", "callback");
-        relayTurnedOn[relayIdx] = millis();
-        setTimeToTurnOff(relayIdx, 0, *relay);
+        startOffTimer(relayIdx, 0);
     } else if (upperValue == "OFF") {
-        changeRelay(relayIdx, "off", "callback");
-        relayTurnedOn[relayIdx] = 0UL;
+        changeRelay(relayIdx, "off", "callback"); // таймер сбрасывается в changeRelay
     } else if (value.toInt() > 0) {
         changeRelay(relayIdx, "on", "callback");
-        relayTurnedOn[relayIdx] = millis();
-        setTimeToTurnOff(relayIdx, value.toInt(), *relay);
+        startOffTimer(relayIdx, (unsigned long)value.toInt());
     }
 }
 
 int S_Relay::loop() {
-    unsigned long currentTime = S_Common::S_Common::getUTime();
+    unsigned long nowMs = millis();
     int result = 0;
     for (int relay = 0; relay < numRelays; relay++) {
-        if (relayTurnOff[relay] != 0 && relayTurnOff[relay] <= currentTime) {
-            changeRelay(relay, "off", "loop timer");
+        // Вычитание unsigned корректно и при переполнении millis() (~49 дней)
+        if (relayTimerMs[relay] != 0 && nowMs - relayOnSince[relay] >= relayTimerMs[relay]) {
             Serial.println("Turning off by timer relay " + String(relay));
-            relayTurnOff[relay] = 0;
+            changeRelay(relay, "off", "loop timer");
             result++;
         }
     }

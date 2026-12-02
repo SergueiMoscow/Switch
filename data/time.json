@@ -1,6 +1,4 @@
 {
-    "local":
-        "http://sushkovs.com/time.php?json",
-    "remote":
-        "http://worldtimeapi.org/api/timezone/Europe/Moscow"
+    "ntp": ["pool.ntp.org", "time.google.com"],
+    "tz": "MSK-3"
 }

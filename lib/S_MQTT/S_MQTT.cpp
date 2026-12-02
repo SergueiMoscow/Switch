@@ -1,17 +1,12 @@
 #include "S_MQTT.h"
 
-// Статическая обёртка для передачи в processAutomation
-static S_MQTT* mqttInstance = nullptr;
-static void publishWrapper(const String& topic, const String& payload) {
-    if (mqttInstance) {
-        mqttInstance->publish(topic, payload);
-    }
-}
+// Размер буфера PubSubClient (по умолчанию 256 байт — мало для JSON в топике state).
+// #define MQTT_MAX_PACKET_SIZE в своём заголовке не работает: библиотека компилируется отдельно.
+#define MQTT_BUFFER_SIZE 1024
 
 void S_MQTT::init(PubSubClient* client, S_Devices* devicesPtr) {
     mqttClient = client;
     devices = devicesPtr;
-    mqttInstance = this; // Устанавливаем глобальный указатель
     Serial.println("S_MQTT.cpp: Initializing...");
     loadConfig();
 }
@@ -42,6 +37,7 @@ void S_MQTT::loadConfig() {
     }
 
     if (found) {
+        isConfigured = true; // конфиг есть — loop() будет переподключаться, даже если сейчас нет Wi-Fi
         setServer();
         setRootTopic();
         connect();
@@ -147,7 +143,12 @@ void callback(char* topic, byte* msg, unsigned int len) {
         return;
     }
 
-    String message = String((char*)msg).substring(0, len);
+    // payload не заканчивается нулём — копируем ровно len байт
+    String message;
+    message.reserve(len);
+    for (unsigned int i = 0; i < len; i++) {
+        message += (char)msg[i];
+    }
     Serial.println("Callback: " + topicStr + ": " + message);
 
     if (topicStr.endsWith("/set/time")) {
@@ -155,8 +156,10 @@ void callback(char* topic, byte* msg, unsigned int len) {
         DeserializationError error = deserializeJson(doc, message);
         if (!error && doc.containsKey("unixtime")) {
             time_t unixTime = doc["unixtime"].as<long>();
-            setTime(unixTime);
-            Serial.println("Time set to: " + String(unixTime));
+            // Ручная установка; SNTP при следующей синхронизации её поправит
+            if (S_Common::S_Common::setUnixTime(unixTime)) {
+                Serial.println("Time set to: " + S_Common::S_Common::getTime());
+            }
         } else {
             Serial.println("Failed to parse time JSON or no unixtime field");
         }
@@ -193,6 +196,9 @@ void S_MQTT::setServer() {
     Serial.printf("Setting MQTT server: %s, Port: %d\n", activeConfig.server.c_str(), activeConfig.port);
     mqttClient->setServer(activeConfig.server.c_str(), activeConfig.port);
     mqttClient->setKeepAlive(60);
+    if (!mqttClient->setBufferSize(MQTT_BUFFER_SIZE)) {
+        Serial.println("Failed to allocate MQTT buffer");
+    }
     mqttClient->setCallback(callback);
 }
 
@@ -214,7 +220,6 @@ void S_MQTT::connect() {
             Serial.println("Subscribing to: " + subscribeString);
             mqttClient->subscribe(subscribeString.c_str());
             publishStartupInfo();
-            isConfigured = true;
         } else {
             Serial.printf("Failed to connect to MQTT, state: %d\n", mqttClient->state());
         }
@@ -227,7 +232,11 @@ String S_MQTT::getSubscribeString() {
 }
 
 void S_MQTT::setRootTopic() {
-    globalSettings.setSettingsFile(GLOBAL_SETTINGS_FILE);
+    S_JsonSettings globalSettings;
+    if (!globalSettings.setSettingsFile(GLOBAL_SETTINGS_FILE)) {
+        // Как и раньше: без global.json топик не настроен
+        S_Mode::setConfigMQTTMode("No valid global.json");
+    }
     String object = globalSettings.getSetting("object", "default");
     String room = globalSettings.getSetting("room", "default");
     String device = globalSettings.getSetting("device", "default");
@@ -237,8 +246,11 @@ void S_MQTT::setRootTopic() {
 
 void S_MQTT::publish(const String& topic, const String& payload) {
     if (!mqttClient->connected()) return;
-    mqttClient->publish(topic.c_str(), payload.c_str(), true);
+    if (!mqttClient->publish(topic.c_str(), payload.c_str(), true)) {
+        Serial.println("MQTT publish failed: " + topic);
+    }
 }
+
 
 void S_MQTT::publish(bool force) {
     if (!mqttClient->connected() && !force) return;
@@ -249,7 +261,9 @@ void S_MQTT::publish(bool force) {
     String payload;
     serializeJson(devicesValues, payload);
     Serial.println("Publishing: " + publishTopic + " " + payload);
-    mqttClient->publish(publishTopic.c_str(), payload.c_str(), true);
+    if (!mqttClient->publish(publishTopic.c_str(), payload.c_str(), true)) {
+        Serial.println("MQTT publish failed (payload " + String(payload.length()) + " bytes)");
+    }
 
     DynamicJsonDocument relaysDoc = devices->getJsonRelayValuesForPublish();
     JsonObject relayValues = relaysDoc.as<JsonObject>();
@@ -277,37 +291,23 @@ void S_MQTT::publish(bool force) {
     }
 }
 
+// Только связь с брокером и периодическая публикация.
+// Опрос датчиков и автоматика — в S_Devices::loop(), они работают и без MQTT.
 void S_MQTT::loop() {
     unsigned long curMillis = millis();
-    if (max(curMillis, lastPublished) - min(curMillis, lastPublished) >= activeConfig.periodSec * 1000UL)
+    if (curMillis - lastPublished >= activeConfig.periodSec * 1000UL)
     {
         if (isConfigured && !mqttClient->connected()) {
             Serial.println("MQTT not connected, attempting to reconnect");
             connect();
         }
-        S_Common::S_Common::getUTime();
         if (mqttClient->connected()) {
             Serial.println("S_MQTT.cpp loop publishing: " + S_Common::S_Common::getTime());
-            DynamicJsonDocument sensorValues = devices->getJsonSensorValuesForPublish();
-            DynamicJsonDocument relayValues = devices->getJsonRelayValuesForPublish();
-            int automationResult = devices->processAutomation(sensorValues, relayValues, publishWrapper);
-            if (automationResult > 0) {
-                Serial.println("Automation triggered " + String(automationResult) + " changes");
-            }
             publish(false);
             lastPublished = curMillis;
         }
     }
     mqttClient->loop();
-    if (devices->loop() > 0) {
-        publish(false);
-    }
-}
-
-bool S_MQTT::sendTimeRequest() {
-    String publishTopic = rootTopic + "gettime";
-    mqttClient->publish(publishTopic.c_str(), "", false);
-    return now() > getBuildUnixTime();
 }
 
 void S_MQTT::publishStartupInfo() {

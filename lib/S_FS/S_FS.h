@@ -8,7 +8,8 @@
 class S_FS
 {
 public:
-    S_FS(); // Конструктор для инициализации файловой системы
+    S_FS();
+    // Монтирует LittleFS. Вызывать один раз в setup().
     static bool begin();
     int countFiles(const char *dirname);
     String listDir(const char *dirname);

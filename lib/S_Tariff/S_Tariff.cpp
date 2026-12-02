@@ -35,15 +35,16 @@ void S_Tariff::initRelays(const JsonObject& config) {
 
 bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
     int startHour, endHour;
-    sscanf(period.c_str(), "%d-%d", &startHour, &endHour);
+    if (sscanf(period.c_str(), "%d-%d", &startHour, &endHour) != 2) {
+        Serial.println("S_Tariff: invalid period '" + period + "', expected e.g. 23-7");
+        return false;
+    }
 
-    time_t now = currentTime;
-    struct tm* timeinfo = localtime(&now);
-    int utcHour = timeinfo->tm_hour;
-    long utcOffsetSeconds = S_Common::S_Common::utcOffset;
-    int localHour = (utcHour + (utcOffsetSeconds / 3600)) % 24;
-
-    if (localHour < 0) localHour += 24;
+    // Локальное время по часовому поясу из /time.json (с учётом летнего времени, если он задан)
+    time_t t = (time_t)currentTime;
+    struct tm timeinfo;
+    localtime_r(&t, &timeinfo);
+    int localHour = timeinfo.tm_hour;
 
     bool inPeriod;
     if (endHour <= startHour) {
@@ -54,21 +55,13 @@ bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
         inPeriod = (localHour >= startHour && localHour < endHour);
     }
 
-    // Serial.print("UTC Hour: ");
-    // Serial.print(utcHour);
-    // Serial.print(", Offset: ");
-    // Serial.print(utcOffsetSeconds / 3600);
-    // Serial.print("h, Local Hour: ");
-    // Serial.print(localHour);
-    // Serial.print(", Period: ");
-    // Serial.print(period);
-    // Serial.print(", In Period: ");
-    // Serial.println(inPeriod ? "1" : "0");
     return inPeriod;
 }
 
-void S_Tariff::loop() {
-    if (!relaysInitialized) return;
+int S_Tariff::loop() {
+    if (!relaysInitialized) return 0;
+    // Пока время не получено, часы показывают 1970 год — тариф определился бы неверно
+    if (!S_Common::S_Common::timeSynced) return 0;
 
     unsigned long currentTime = S_Common::S_Common::getUTime();
     int newTariffIdx = -1;
@@ -111,7 +104,9 @@ void S_Tariff::loop() {
         }
 
         currentTariffIdx = newTariffIdx;
+        return 1;
     }
+    return 0;
 }
 
 DynamicJsonDocument S_Tariff::getJsonTariffValuesForPublish() {

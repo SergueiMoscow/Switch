@@ -13,26 +13,36 @@ enum DeviceMode {
     MODE_NORMAL
 };
 
+// Режим вычисляется по набору «проблем»: каждая проблема — отдельный флаг,
+// текущий режим — самая серьёзная из них. Так восстановление Wi-Fi
+// не стирает, например, отсутствие конфигурации MQTT.
+// Состояние хранится в памяти; /mode.json пишется только при изменении — для диагностики.
 class S_Mode {
 private:
-    // Статические переменные
-    static DeviceMode mode;          
-    static String cause;             
-    static const char* modeFile;     
+    static const uint8_t PROBLEM_WIFI = 1 << 0;
+    static const uint8_t PROBLEM_MQTT = 1 << 1;
+    static const uint8_t PROBLEM_OTA  = 1 << 2;
 
-    // Приватный метод для сохранения состояния в файл
+    static uint8_t problems;
+    static String cause;
+    static const char* modeFile;
+
+    static void setProblem(uint8_t flag, const String& cause);
+    static void clearProblem(uint8_t flag, const String& cause);
     static void saveModeToFile();
 
 public:
-    // Метод инициализации
     static void begin();
 
-    // Методы получения и установки режима
     static DeviceMode getCurrentMode();
+    static String getCause();
     static void setConfigWifiMode(const String& cause);
     static void setConfigMQTTMode(const String& cause);
     static void setConfigOTAMode(const String& cause);
+    // Сбрасывает все проблемы
     static void setNormalMode(const String& cause);
+    // Снимает только проблему Wi-Fi (Wi-Fi восстановлен)
+    static void clearConfigWifiMode(const String& cause);
 };
 
 #endif // _S_MODE_H_
