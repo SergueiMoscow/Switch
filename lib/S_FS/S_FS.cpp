@@ -120,19 +120,15 @@ bool S_FS::writeFile(const char *path, const char *message)
         return false;
     }
 
-    if (file.print(message))
-    {
-        Serial.println("Файл успешно записан");
-        return true;
-    }
-    else
+    size_t expected = strlen(message);
+    size_t written = file.print(message);
+    file.close();
+    if (written != expected)
     {
         Serial.println("Не удалось записать данные в файл");
         return false;
     }
-
-    delay(2000); // Убедиться, что CREATE и LASTWRITE разные
-    file.close();
+    Serial.println("Файл успешно записан");
     return true;
 }
 

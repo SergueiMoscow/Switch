@@ -43,7 +43,6 @@ namespace S_Common
     };
     void commonLoop();
     int getPin(const String& pinStr);
-    static long parseUtcOffset(const String& offsetStr);
 
 }
 #endif

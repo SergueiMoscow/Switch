@@ -10,7 +10,7 @@
   {
   private:
     JSONVar settings;
-    char settingsFile[20];
+    String settingsFile;
 
   public:
     void readSettings();

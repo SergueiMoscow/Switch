@@ -3,6 +3,8 @@
 
 namespace S_Common
 {
+    static long parseUtcOffset(const String& offsetStr);
+
     long S_Common::utcOffset = 0; // Инициализация utc_offset
 
     bool S_Common::timeSynced = false;
@@ -93,12 +95,11 @@ namespace S_Common
             Serial.println("HTTPClient: Не удалось инициализировать соединение");
             return "";
         }
-        String host = extractHost(url);
-        http.addHeader("Host", host);
-        http.addHeader("User-Agent", "X-Device");
+        // Host HTTPClient ставит сам, а addHeader("Host"/"User-Agent") он молча игнорирует
+        http.setUserAgent("X-Device");
 
         String payload = "";
-        Serial.print("GetUrl: " + url + " (header: Host " + host + "): ");
+        Serial.print("GetUrl: " + url + ": ");
         int httpCode = http.GET();
         Serial.println("HTTP code: " + String(httpCode));
 

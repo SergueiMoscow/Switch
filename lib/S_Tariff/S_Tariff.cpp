@@ -35,15 +35,15 @@ void S_Tariff::initRelays(const JsonObject& config) {
 
 bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
     int startHour, endHour;
-    sscanf(period.c_str(), "%d-%d", &startHour, &endHour);
+    if (sscanf(period.c_str(), "%d-%d", &startHour, &endHour) != 2) {
+        Serial.println("S_Tariff: invalid period '" + period + "', expected e.g. 23-7");
+        return false;
+    }
 
-    time_t now = currentTime;
-    struct tm* timeinfo = localtime(&now);
-    int utcHour = timeinfo->tm_hour;
-    long utcOffsetSeconds = S_Common::S_Common::utcOffset;
-    int localHour = (utcHour + (utcOffsetSeconds / 3600)) % 24;
-
-    if (localHour < 0) localHour += 24;
+    // Сдвигаем UTC на смещение пояса целиком (с минутами, например +05:30)
+    time_t localTime = (time_t)currentTime + S_Common::S_Common::utcOffset;
+    struct tm* timeinfo = gmtime(&localTime);
+    int localHour = timeinfo->tm_hour;
 
     bool inPeriod;
     if (endHour <= startHour) {
@@ -69,6 +69,8 @@ bool S_Tariff::isTimeInPeriod(const String& period, unsigned long currentTime) {
 
 void S_Tariff::loop() {
     if (!relaysInitialized) return;
+    // Пока время не получено, часы показывают 1970 год — тариф определился бы неверно
+    if (!S_Common::S_Common::timeSynced) return;
 
     unsigned long currentTime = S_Common::S_Common::getUTime();
     int newTariffIdx = -1;

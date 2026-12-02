@@ -2,7 +2,8 @@
 
 ESP8266WebServer server(80);
 File fsUploadFile;
-#define WIFI_JSON "/wifi.json"
+#define WIFI_JSON "/wifi.json"         // формат: {"SSID": "password", ...}
+#define SETTINGS_JSON "/settings.json" // прочие настройки со страницы /settings
 
 void replyOK() {
   server.send(200, "text/plain", "");
@@ -103,8 +104,9 @@ void webSettings()
 //-------------------------------------------
 {
   // S_FS fs = S_FS();
-  S_Settings settings = S_Settings(); // JSON.parse(fs.readFile(WIFI_JSON)); // fs.listDir("/");
-  settings.setSettingsFile(WIFI_JSON);
+  S_Settings settings = S_Settings();
+  // Не wifi.json! Там словарь SSID -> пароль, и лишние ключи S_WiFi принял бы за сети.
+  settings.setSettingsFile(SETTINGS_JSON);
   String output = "";
   if (server.hasArg("ssid") && server.hasArg("wifi_pass") && server.hasArg("hostname"))
   {
@@ -125,7 +127,6 @@ void webSettings()
   // web page
   //output += fs.readFile("header.htm");
   output += S_FS::readFile("header.htm");
-  Serial.println(output);
   output += webMenu("/settings");
 //  output += settings.stringReplace(fs.readFile("settings.htm"));
   output += settings.stringReplace(S_FS::readFile("settings.htm"));
@@ -167,28 +168,34 @@ void webFSBrowser()
   }
   if (server.hasArg("NewFile"))
   {
-    String page_content = "";
     page_content += "NewFile ";
     page_content += server.arg("NewItemName");
     File file = LittleFS.open(server.arg("NewItemName"), "w");
     if (!file)
     {
-      Serial.println("Failed to open file for reading");
-      file.print("");
+      Serial.println("Failed to create file " + server.arg("NewItemName"));
       page_content += " Can't create file";
     }
-    Serial.println("After file.print");
-    file.close();
+    else
+    {
+      file.close();
+    }
+    page_content += "<br>";
   }
   if (server.hasArg("save"))
   {
     File file = LittleFS.open(server.arg("filename"), "w");
-    file.print(server.arg("fileContent"));
-    Serial.print("writing file ");
-    Serial.println(server.arg("filename"));
-    Serial.print(server.arg("fileContent"));
-    Serial.println();
-    file.close();
+    if (!file)
+    {
+      Serial.println("Failed to open file for writing " + server.arg("filename"));
+      page_content += "<b>Can't save file</b><br>";
+    }
+    else
+    {
+      file.print(server.arg("fileContent"));
+      file.close();
+      Serial.println("File saved: " + server.arg("filename"));
+    }
   }
   if (server.hasArg("delete"))
   {
@@ -218,7 +225,6 @@ void webFSBrowser()
     // fileSize = file.size();
 #endif
 #ifdef ESP8266
-    Dir file = LittleFS.openDir("/");
     while (root.next())
     {
       File file = root.openFile("r");
@@ -263,29 +269,30 @@ void webFSBrowser()
       Serial.println("Failed to open file for reading");
       page_content += "<b>Failed to open file for reading</b>";
     }
-    page_content += "<hr>";
-    while (file.available())
+    else
     {
-      page_content += file.readString();
+      page_content += "<hr>";
+      while (file.available())
+      {
+        page_content += file.readString();
+        page_content += "<br>";
+      }
       page_content += "<br>";
+      page_content += "<hr>";
+      file.close();
     }
-    page_content += "<br>";
-    page_content += "<hr>";
-    file.close();
-    // for serial
-    file = LittleFS.open(server.arg("view"), "r");
-    while (file.available())
-      Serial.print(file.readString());
-    Serial.println();
-    file.close();
   }
   if (server.hasArg("edit"))
   {
     page_content += "<form method='POST' action=''>";
     File file = LittleFS.open(server.arg("edit"), "r");
     page_content += "<hr><textarea rows=\"10\" cols=\"45\" name=\"fileContent\">";
-    while (file.available())
-      page_content += file.readString();
+    if (file)
+    {
+      while (file.available())
+        page_content += file.readString();
+      file.close();
+    }
     page_content += "</textarea><br>";
     page_content += "<input type='hidden' name='filename' value='";
     page_content += server.arg("edit");
@@ -304,7 +311,7 @@ void webWifi()
   S_Settings settings = S_Settings();
   settings.setSettingsFile(WIFI_JSON);
   String output = "";
-  if (server.hasArg("ssid") && server.hasArg("wifi_pass"))
+  if (server.hasArg("ssid") && server.hasArg("wifi_pass") && server.arg("ssid").length() > 0)
   {
     // write settings to file /wifi.json
     settings.setSetting(server.arg("ssid"), server.arg("wifi_pass"));
@@ -313,7 +320,6 @@ void webWifi()
   // web page
   //output += fs.readFile("header.htm");
   output += S_FS::readFile("header.htm");
-  Serial.println(output);
   output += webMenu("/wifi");
   //output += settings.stringReplace(fs.readFile("wifi.htm"));
   output += settings.stringReplace(S_FS::readFile("wifi.htm"));
@@ -329,7 +335,7 @@ void webStyle()
 {
   //S_FS fs = S_FS();
   String output = S_FS::readFile("style.css");
-  server.send(200, "text/plain", output);
+  server.send(200, "text/css", output); // с text/plain браузер стиль не применит
 }
 
 //--------------------- webLogin ------------
@@ -358,7 +364,6 @@ void webReset()
 void webUpdate() {
 
   Serial.println("WebUpdate");
-  static bool varAutoUpdate = false;
   String html = S_FS::readFile("header.htm");
   JSONVar otaSettings = JSON.parse(S_FS::readFile("ota.json"));
   String module_type = S_Settings::delQuotes(otaSettings["type"]);
@@ -426,71 +431,33 @@ void webUpdate() {
   else if (server.hasArg("otaupdate"))
   {
     Serial.println("OTAWEB update request");
-
-    WiFiClient espClient;
-    if (varAutoUpdate) {
-      html = "HTTP/1.1 307 Temporary Redirect";
-      html += "\r\nLocation: /update";
-      html += "\r\n\r\n";
-      server.sendContent(html);
-      return;
-    } 
-    
-    t_httpUpdate_return ret;
-    varAutoUpdate = true;
-
-    ret = HTTP_UPDATE_OK;
-    html += "<br>";
-    html += "<br>";
-
-    switch (ret) {
-      case HTTP_UPDATE_FAILED:
-        html += url_update + "?module=" + module_type;
-        html += "<br>HTTP_UPDATE_FAILD Error (";
-#ifdef ESP32
-        html += httpUpdate.getLastError();
-        html += "): ";
-        html += httpUpdate.getLastErrorString().c_str();
-#endif
-#ifdef ESP8266
-        html += ESPhttpUpdate.getLastError();
-        html += "): ";
-        html += ESPhttpUpdate.getLastErrorString().c_str();
-#endif
-        break;
-
-      case HTTP_UPDATE_NO_UPDATES:
-        html += "HTTP_UPDATE_NO_UPDATES";
-        break;
-
-      case HTTP_UPDATE_OK:
-        html += "HTTP_UPDATE_OK";
-        break;
-    }
-  }
-  else if (   server.hasArg("serialcheck"))
-  {
-    Serial.println("serial check");
-    html = "HTTP/1.1 307 Temporary Redirect";
-    html += "\r\nLocation: /update";
-    html += "\r\n\r\n";
-    server.sendContent(html);
+    // Сначала отдаём страницу: при успешном обновлении устройство перезагрузится
+    // и ответить уже не сможет.
+    html += "<br><br>Update started. If the server has a newer firmware, ";
+    html += "the device will reboot. <a href='/update'>Back</a>";
+    html += "</html>";
+    server.send(200, "text/html", html);
+    S_OTA::autoUpdate();
     return;
   }
-  else if (   server.hasArg("reboot"))
+  else if (server.hasArg("serialcheck"))
   {
-    html = "<head>";
-    html += "<meta http-equiv=\"refresh\" content=\"20;url=/\">";
-    html += "</head>";
-    html += "REDIRECTING in 20S";
-
-
-
-    html += "</html>\r\n\r\n";
-    /// TODO: Так не катит, надо как-то контролировать
-    // rebootReq = true;
+    Serial.println("serial check");
+    server.sendHeader("Location", "/update");
+    server.send(303);
+    return;
   }
-  html += "</html>\r\n\r\n";
+  else if (server.hasArg("reboot"))
+  {
+    html = "<html><head>";
+    html += "<meta http-equiv=\"refresh\" content=\"20;url=/\">";
+    html += "</head><body>Rebooting, redirecting in 20 s</body></html>";
+    server.send(200, "text/html", html);
+    delay(500); // даём ответу уйти
+    ESP.restart();
+    return;
+  }
+  html += "</html>";
   server.send(200, "text/html", html);
 }
 

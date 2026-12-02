@@ -5,7 +5,7 @@
 // #define SETTINGS_FILE "/settings.json"
 bool S_Settings::setSettingsFile(String p_settingsFile)
 {
-  strcpy(settingsFile, p_settingsFile.c_str());
+  settingsFile = p_settingsFile; // раньше strcpy в char[20] — переполнение при длинном пути
   this->readSettings();
   return true;
 }
@@ -13,24 +13,19 @@ bool S_Settings::setSettingsFile(String p_settingsFile)
 //--------------- readSettings-------------
 void S_Settings::readSettings()
 {
-  bool debug = true;
-  S_FS *fs = new S_FS();
-  if (debug)
-    Serial.print("Settings.cpp readSettings ");
-  if (debug)
-    Serial.println(settingsFile);
-  if(fs->exists(settingsFile))
+  Serial.println("Settings.cpp readSettings " + settingsFile);
+  if (S_FS::exists(settingsFile.c_str()))
   {
-    settings = JSON.parse(fs->readFile(settingsFile));
+    settings = JSON.parse(S_FS::readFile(settingsFile.c_str()));
   }
   else
   {
-    S_Mode::setConfigMQTTMode("Settings file does not exist");
-    Serial.print("Settings file does not exist: ");
-    Serial.println(settingsFile);
-    settings = null;
+    // Режим устройства здесь НЕ меняем: класс общий (wifi, time, settings...),
+    // и отсутствие, например, settings.json не должно отключать MQTT.
+    // Проверять обязательные файлы должен тот, кто их читает.
+    Serial.println("Settings file does not exist: " + settingsFile);
+    settings = JSONVar();
   }
-  delete fs;
 }
 
 //--------------- writeSettings-------------
@@ -39,6 +34,11 @@ void S_Settings::writeSettings()
   Serial.print("SSettings writeSettings point 1, File: ");
   Serial.println(settingsFile);
   File file = LittleFS.open(settingsFile, "w");
+  if (!file)
+  {
+    Serial.println("Failed to open settings file for writing");
+    return;
+  }
   file.print(JSON.stringify(settings));
   Serial.println(JSON.stringify(settings));
   file.close();

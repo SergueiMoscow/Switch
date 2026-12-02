@@ -166,9 +166,11 @@ void S_Devices::initBuzzer(const JsonObject& device) {
 float S_Devices::getTemperature(const String& deviceName, const String& sensorName) {
     if (dsInitialized && dsInstance != nullptr && deviceName == dsConfig.name) {
         float* temperatures = dsInstance->getTemperature();
+        int found = dsInstance->getSensorsCount();
         for (int i = 0; i < dsConfig.sensorCount; i++) {
             if (dsConfig.sensors[i].name == sensorName) {
-                return temperatures[i];
+                // Датчиков на шине может оказаться меньше, чем описано в конфиге
+                return (temperatures != nullptr && i < found) ? temperatures[i] : NAN;
             }
         }
         Serial.println("Sensor " + sensorName + " not found in device " + deviceName);
@@ -191,15 +193,12 @@ DynamicJsonDocument S_Devices::getJsonSensorValuesForPublish() {
 
     if (dsInitialized && dsInstance != nullptr) {
         float* temperatures = dsInstance->getTemperature();
+        int found = dsInstance->getSensorsCount();
         JsonObject sensorValues = result.createNestedObject(dsConfig.name);
-        if (temperatures == nullptr) {
-            for (int i = 0; i < dsConfig.sensorCount; i++) {
-                sensorValues[dsConfig.sensors[i].name] = NAN;
-            }
-        } else {
-            for (int i = 0; i < dsConfig.sensorCount; i++) {
-                sensorValues[dsConfig.sensors[i].name] = temperatures[i];
-            }
+        for (int i = 0; i < dsConfig.sensorCount; i++) {
+            // Датчиков на шине может оказаться меньше, чем описано в конфиге
+            bool available = (temperatures != nullptr && i < found);
+            sensorValues[dsConfig.sensors[i].name] = available ? temperatures[i] : NAN;
         }
     }
 
@@ -316,7 +315,7 @@ int S_Devices::processAutomation(DynamicJsonDocument& sensorValues, DynamicJsonD
                 result++;
 
                 if (publish) {
-                    String topic = "device/relay/" + triggers[i].relayName;
+                    String topic = triggers[i].relayName; // публикуется в rootTopic + имя реле
                     String payload = triggers[i].action;
                     publish(topic, payload);
                     Serial.println("Automation: Published " + topic + " = " + payload);

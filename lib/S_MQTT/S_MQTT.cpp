@@ -1,10 +1,14 @@
 #include "S_MQTT.h"
 
+// Размер буфера PubSubClient (по умолчанию 256 байт — мало для JSON в топике state).
+// #define MQTT_MAX_PACKET_SIZE в своём заголовке не работает: библиотека компилируется отдельно.
+#define MQTT_BUFFER_SIZE 1024
+
 // Статическая обёртка для передачи в processAutomation
 static S_MQTT* mqttInstance = nullptr;
-static void publishWrapper(const String& topic, const String& payload) {
+static void publishWrapper(const String& subtopic, const String& payload) {
     if (mqttInstance) {
-        mqttInstance->publish(topic, payload);
+        mqttInstance->publishSub(subtopic, payload);
     }
 }
 
@@ -148,7 +152,12 @@ void callback(char* topic, byte* msg, unsigned int len) {
         return;
     }
 
-    String message = String((char*)msg).substring(0, len);
+    // payload не заканчивается нулём — копируем ровно len байт
+    String message;
+    message.reserve(len);
+    for (unsigned int i = 0; i < len; i++) {
+        message += (char)msg[i];
+    }
     Serial.println("Callback: " + topicStr + ": " + message);
 
     if (topicStr.endsWith("/set/time")) {
@@ -157,6 +166,7 @@ void callback(char* topic, byte* msg, unsigned int len) {
         if (!error && doc.containsKey("unixtime")) {
             time_t unixTime = doc["unixtime"].as<long>();
             setTime(unixTime);
+            S_Common::S_Common::timeSynced = true;
             Serial.println("Time set to: " + String(unixTime));
         } else {
             Serial.println("Failed to parse time JSON or no unixtime field");
@@ -194,6 +204,9 @@ void S_MQTT::setServer() {
     Serial.printf("Setting MQTT server: %s, Port: %d\n", activeConfig.server.c_str(), activeConfig.port);
     mqttClient->setServer(activeConfig.server.c_str(), activeConfig.port);
     mqttClient->setKeepAlive(60);
+    if (!mqttClient->setBufferSize(MQTT_BUFFER_SIZE)) {
+        Serial.println("Failed to allocate MQTT buffer");
+    }
     mqttClient->setCallback(callback);
 }
 
@@ -237,7 +250,13 @@ void S_MQTT::setRootTopic() {
 
 void S_MQTT::publish(const String& topic, const String& payload) {
     if (!mqttClient->connected()) return;
-    mqttClient->publish(topic.c_str(), payload.c_str(), true);
+    if (!mqttClient->publish(topic.c_str(), payload.c_str(), true)) {
+        Serial.println("MQTT publish failed: " + topic);
+    }
+}
+
+void S_MQTT::publishSub(const String& subtopic, const String& payload) {
+    publish(rootTopic + subtopic, payload);
 }
 
 void S_MQTT::publish(bool force) {
@@ -249,7 +268,9 @@ void S_MQTT::publish(bool force) {
     String payload;
     serializeJson(devicesValues, payload);
     Serial.println("Publishing: " + publishTopic + " " + payload);
-    mqttClient->publish(publishTopic.c_str(), payload.c_str(), true);
+    if (!mqttClient->publish(publishTopic.c_str(), payload.c_str(), true)) {
+        Serial.println("MQTT publish failed (payload " + String(payload.length()) + " bytes)");
+    }
 
     DynamicJsonDocument relaysDoc = devices->getJsonRelayValuesForPublish();
     JsonObject relayValues = relaysDoc.as<JsonObject>();

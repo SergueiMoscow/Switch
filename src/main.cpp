@@ -49,7 +49,6 @@ void setup()
 
 void loop()
 {
-  unsigned long currentMillis = millis();
   webServerLoop();
   sWiFi.WiFiLoop();
   DeviceMode currentMode = S_Mode::getCurrentMode();
