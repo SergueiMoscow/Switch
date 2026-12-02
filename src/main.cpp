@@ -21,7 +21,7 @@ S_MQTT sMQTT;
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
 PubSubClient* mqttClientPtr = &mqttClient;
-S_Devices devices = S_Devices();
+S_Devices devices;
 S_Devices* devicesPtr = &devices;
 
 int loopCounter = 0;
@@ -36,7 +36,7 @@ void setup()
   sWiFi.connect();
   Serial.println("main.cpp. Wifi connected, trying to setup web server");
   webServerSetup();
-  // Важно сделать resetInstance раньше MQTT, на всякий случай раньше devices.init.
+  // Модули (реле, датчики) инициализируются здесь, а не в конструкторе. Должно быть раньше MQTT.
   devices.setupModules();
   Serial.println("main.cpp. Trying to setup MQTT");
   sMQTT.init(mqttClientPtr, devicesPtr);

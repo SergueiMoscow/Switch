@@ -1,30 +1,42 @@
 #include "S_Common.h"
-// #include <ESP8266WiFi.h>
-// #include <ArduinoJson.h>
+#include <ESP8266WiFi.h>
 
 namespace S_Common
 {
     long S_Common::utcOffset = 0; // Инициализация utc_offset
 
-    void S_Common::setUTime()
+    bool S_Common::timeSynced = false;
+
+    bool S_Common::setUTime()
     {
         S_Settings timeSettings = S_Settings();
-        timeSettings.setSettingsFile("time.json");
+        timeSettings.setSettingsFile("/time.json");
         String local = timeSettings.getSetting("local", "");
         String remote = timeSettings.getSetting("remote", "");
         String utcOffsetStr = timeSettings.getSetting("utc_offset", "+03:00"); // По умолчанию Moscow
         // Устанавливаем utcOffset из time.json
         utcOffset = parseUtcOffset(utcOffsetStr);
-        if (remote != "")
+
+        if (WiFi.status() != WL_CONNECTED)
         {
-            Serial.println("Common: Remote time server: " + remote);
-            if (!checkTime(remote, true)) {
-                Serial.println("Common: Can't set time from " + remote);
-                if (!checkTime(local, true)) {
-                    Serial.println("Common: Can't set time from " + local);
-                }
-            }
+            Serial.println("Common: WiFi not connected, skip time sync");
+            return false;
         }
+
+        const String servers[] = {remote, local};
+        for (const String& url : servers)
+        {
+            if (url.isEmpty())
+                continue;
+            Serial.println("Common: Time server: " + url);
+            if (checkTime(url))
+            {
+                timeSynced = true;
+                return true;
+            }
+            Serial.println("Common: Can't set time from " + url);
+        }
+        return false;
     }
 
     unsigned long S_Common::getUTime()
@@ -40,7 +52,7 @@ namespace S_Common
     // getTime (common)
     //===================================
     // Возвращает текущее время
-    String S_Common::getTime(String type = "A")
+    String S_Common::getTime(String type)
     {
         String cYear = String(year());
         String cMonth = String(month());
@@ -71,95 +83,68 @@ namespace S_Common
         return getTime("A");
     }
 
+    // Возвращает содержимое страницы или пустую строку при ошибке.
     String S_Common::getURL(String url)
     {
-        // возвращает содержание страницы (для time.php, например)
         WiFiClient espClient;
         HTTPClient http;
-        // espClient.setInsecure();
-        // http.useHTTP10(true);
 
         if (!http.begin(espClient, url)) {
             Serial.println("HTTPClient: Не удалось инициализировать соединение");
-            return "0";
-        };
+            return "";
+        }
         String host = extractHost(url);
         http.addHeader("Host", host);
         http.addHeader("User-Agent", "X-Device");
-        // Serial.print("added header: Host: " + host + " User-Agent: X-Device");
 
-        String playload = "0";
-        Serial.print("GetUrl: " + url + " (header: Host " + host + "): " );
+        String payload = "";
+        Serial.print("GetUrl: " + url + " (header: Host " + host + "): ");
         int httpCode = http.GET();
-        Serial.println("Httpcode: " + httpCode);
+        Serial.println("HTTP code: " + String(httpCode));
 
-        Serial.printf("Response code: %u\n",httpCode);
-        Serial.printf("Content length: %u\n",http.getSize());
-        // HTTP header has been send and Server response header has been handled
-        // USE_SERIAL.printf("[HTTP] GET... code: %d\n", httpCode);
-        // file found at server
         if (httpCode == HTTP_CODE_OK)
         {
-            playload = http.getString();
-            Serial.print("S_Common: playload:");
-            Serial.println(playload);
-        } // httpCode ok
+            payload = http.getString();
+            Serial.println("S_Common: payload: " + payload);
+        }
 
         http.end();
-        return playload;
+        return payload;
     }
 
-    bool S_Common::checkTime(String url, bool force = false)
+    bool S_Common::checkTime(const String& url)
     {
-        const bool debug = false;  // Выносим константу на уровень функции
-        static unsigned long msCheck = 0;
-        static unsigned long lastGetByUrl = 0;
-        unsigned long curMillis = millis();
-    
-        // Проверяем, нужно ли обновлять время
-        if ((curMillis > msCheck ? curMillis - msCheck : msCheck - curMillis) > MILLIS_CHECK_TIME 
-            || msCheck == 0 
-            || force)
-        {
-            String strJsonDate = getURL(url);
-            
-            if (debug) {
-                Serial.print("URL: ");
-                Serial.println(url);
-                Serial.print("Response: ");
-                Serial.println(strJsonDate);
-            }
-    
-            lastGetByUrl = millis();
-    
-            // Парсим JSON с помощью ArduinoJson
-            DynamicJsonDocument doc(1024);  // Создаем документ с буфером 1024 байта
-            DeserializationError error = deserializeJson(doc, strJsonDate);
-    
-            if (!error) {
-                // Извлекаем unixtime
-                long unixtime = doc["unixtime"].as<long>();
-                
-                if (debug) {
-                    Serial.println("S_Common.cpp: Debug info:");
-                    Serial.print("unixtime: ");
-                    Serial.println(unixtime);
-                    Serial.print("datetime: ");
-                    Serial.println(doc["datetime"].as<String>());
-                }
-    
-                setTime(unixtime);
-            } else {
-                if (debug) {
-                    Serial.print("Failed to parse JSON: ");
-                    Serial.println(error.c_str());
-                }
-                // Можно добавить return false в случае ошибки парсинга
-            }
+        if (url.isEmpty())
+            return false;
+
+        String response = getURL(url);
+        if (response.isEmpty())
+            return false;
+
+        DynamicJsonDocument doc(1024);
+        DeserializationError error = deserializeJson(doc, response);
+        if (error) {
+            Serial.println("Common: Failed to parse time JSON: " + String(error.c_str()));
+            return false;
         }
-    
-        msCheck = millis();
-        return now() > getBuildUnixTime();
+
+        // Ответ должен быть объектом с числовым unixtime.
+        // Важно: строка "0" — валидный JSON, поэтому проверять только error недостаточно.
+        if (!doc["unixtime"].is<long>()) {
+            Serial.println("Common: No numeric 'unixtime' in response");
+            return false;
+        }
+        time_t unixtime = doc["unixtime"].as<long>();
+
+        // Время не может быть раньше сборки прошивки (с запасом в сутки на часовые пояса)
+        if (unixtime < getBuildUnixTime() - 86400) {
+            Serial.println("Common: Implausible unixtime " + String((long)unixtime) + ", ignored");
+            return false;
+        }
+
+        setTime(unixtime);
+        Serial.println("Common: Time set to " + getTime());
+        return true;
     }
 
     String S_Common::deleteQuotes(String str)
@@ -244,31 +229,29 @@ namespace S_Common
     }
 
     void commonLoop() {
-        static unsigned long lastTimeSync = 0;
-        static unsigned long lastAttempt = 0;
-        const unsigned long syncInterval = 24UL * 60 * 60 * 1000; // 24 часа
-        const unsigned long retryInterval = 1UL * 60 * 60 * 1000; // 1 час для повтора
+        const unsigned long syncInterval = 24UL * 60 * 60 * 1000;   // штатная синхронизация раз в сутки
+        const unsigned long retryInterval = 1UL * 60 * 60 * 1000;   // после неудачи — через час
+        const unsigned long initialRetryInterval = 5UL * 60 * 1000; // если время ни разу не получали — каждые 5 минут
 
-        unsigned long currentMillis = millis();
+        // Первая синхронизация делается в setup(), отсчёт начинаем с первого вызова loop.
+        static unsigned long lastAttempt = millis();
+        static bool lastAttemptOk = S_Common::timeSynced;
 
-        // Проверяем, пора ли синхронизировать
-        if (currentMillis - lastTimeSync >= syncInterval) {
-            Serial.println("commonLoop: Attempting to sync time");
-            bool success = S_Common::S_Common::checkTime(
-                S_Settings().getSetting("remote", ""),
-                true
-            ); // Проверяем успех синхронизации
-            if (success) {
-                lastTimeSync = currentMillis;
-                Serial.println("commonLoop: Time synced successfully");
-            } else {
-                Serial.println("commonLoop: Time sync failed, will retry later");
-                // Если синхронизация не удалась, пробуем снова через retryInterval
-                if (currentMillis - lastAttempt >= retryInterval) {
-                    lastAttempt = currentMillis;
-                    S_Common::S_Common::setUTime(); // Повторная попытка
-                }
-            }
-        }
+        unsigned long interval;
+        if (!S_Common::timeSynced)
+            interval = initialRetryInterval;
+        else if (!lastAttemptOk)
+            interval = retryInterval;
+        else
+            interval = syncInterval;
+
+        if (millis() - lastAttempt < interval)
+            return;
+
+        Serial.println("commonLoop: Attempting to sync time");
+        lastAttempt = millis();
+        lastAttemptOk = S_Common::setUTime();
+        Serial.println(lastAttemptOk ? "commonLoop: Time synced successfully"
+                                     : "commonLoop: Time sync failed, will retry later");
     }
 }

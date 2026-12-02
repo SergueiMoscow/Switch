@@ -1,255 +1,224 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
+#include <vector>
 #include "S_WiFi.h"
 #include "S_FS.h"
+
+// Резервные («заводские») сети: подходит любая сеть, имя которой НАЧИНАЕТСЯ с префикса.
 #define MY_PASS "MyPass"
-#define MY_SSIDS {"Test1", "Test2", "Test3"}
-#define NUM_MY_SSIDS 3
-#define STA 0
-#define AP 1
+static const char* const MY_SSID_PREFIXES[] = {"Test1", "Test2", "Test3"};
 
-//------------------- myConnect -------------------
-bool S_WiFi::myConnect()
-//------------------- myConnect -------------------
-// connects only to hard-coded SSIDs.
-{
+#define AP_SSID "ESPsoftAP_01"
+#define AP_PASS "pass-to-soft-AP"
 
-  bool debug = false;
-  if (debug)
-    Serial.println("myConnect begin");
-  int numMySSID = NUM_MY_SSIDS; // sizeof(ssid);
-  String ssid[numMySSID] = MY_SSIDS;
-  bool lFound = false;
-  // String wifiSsid = commonSettings.getSetting("Wifi_Ssid", "default");
-  String wifiSsid = "default";
-  if (debug)
-    Serial.print("wifiSsid: ");
-  int nCompare = wifiSsid.substring(0, 7).compareTo("default");
-  if (nCompare == 0)
-  {
-    if (debug)
-      Serial.println("scan start");
-    int n = WiFi.scanNetworks();
-    String curSSID;
-    if (debug)
-      Serial.println("Мои сети " + numMySSID);
-    if (n == 0)
-    {
-      Serial.println("no networks found");
-    }
-    else
-    {
-      if (debug)
-        Serial.print(n);
-      if (debug)
-        Serial.println(" networks found");
-      if (debug)
-        Serial.print("Наших сетей ");
-      if (debug)
-        Serial.println(numMySSID);
-      for (int i = 0; i < n; ++i)
-      {
-        if (lFound)
-          break;
-        // проверка наша ли сеть
-        curSSID = WiFi.SSID(i);
-        if (debug)
-          Serial.print("Проверяем ");
-        if (debug)
-          Serial.println(curSSID);
-        for (int y = 0; y < numMySSID; y++)
-        {
-          if (lFound)
-            break;
-          if (debug)
-            Serial.print("Y: ");
-          if (debug)
-            Serial.println(y);
-          if (curSSID.substring(0, sizeof(ssid[y])) == ssid[y])
-          {
-            // Нашли нашу сеть
-            if (debug)
-              Serial.println("Нашли нашу сеть " + curSSID);
-            activeSSID = curSSID;
-            if (debug)
-              Serial.println("Наша сеть " + String(activeSSID));
-            lFound = true;
-            wifipass = MY_PASS;
-            break;
-          }
-          if (lFound)
-            break;
-        } // end for my ssid
-      }   // end for i (found ssid)
-    }     // end if n (found ssid)
-  }       // end if SSID=default
-  else
-  {
-    // activeSSID = commonSettings.getSetting("Wifi_Ssid", "default");
-    // wifipass = commonSettings.getSetting("Wifi_Pass", "default");
-    lFound = true;
-  }
-  if (lFound)
-  {
-    Serial.print("Connecting to ");
-    Serial.println(activeSSID);
-
-    WiFi.mode(WIFI_STA);
-    mode = STA;
-    WiFi.begin(activeSSID.c_str(), wifipass.c_str());
-    // Это работает
-    // TODO: Считать из конфига
-    // WiFi.setHostname("Test");
-
-    int i = 0;
-    while (WiFi.status() != WL_CONNECTED && i < 50)
-    {
-      delay(500);
-      Serial.print(".");
-      i++;
-    }
-  }
-  connected = (WiFi.status() == WL_CONNECTED);
-  if (connected)
-  {
-    // WiFi.hostname(myHostName);
-    Serial.print("IP: ");
-    Serial.println(WiFi.localIP());
-    // lcd.setCursor(0,0);
-    // lcd.print(activeSSID);
-    // lcd.print("/");
-    // lcd.print(WiFi.localIP());
-    return true;
-  }
-  else
-  {
-    accessPoint();
-  }
-  return WiFi.isConnected();
-}; // end myConnect function
+static const unsigned long CONNECT_TIMEOUT_MS = 15000;        // ожидание подключения к одной сети
+static const unsigned long STA_RESCAN_INTERVAL_MS = 60000;    // без связи: полный пересканирование раз в минуту
+static const unsigned long STA_TO_AP_TIMEOUT_MS = 5UL * 60000; // без связи 5 минут — поднимаем точку доступа
+static const unsigned long AP_RESCAN_INTERVAL_MS = 2UL * 60000; // из AP ищем известные сети раз в 2 минуты
 
 //------------------- connect -------------------
 void S_WiFi::connect()
-//------------------- connect -------------------
 {
-  bool isConnected = false;
-  S_FS fs = S_FS();
+  // Не писать настройки Wi-Fi во флеш при каждом WiFi.begin()
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
 
-  // Определяем размер JSON-документа. Размер зависит от структуры вашего JSON-файла.
-  // Здесь 1024 байта используется как пример. При необходимости увеличьте размер.
+  lastAttempt = millis();
+  if (tryKnownNetworks())
+  {
+    return;
+  }
+  startAccessPoint();
+}
+
+//------------------- tryKnownNetworks -------------------
+// Один скан, затем попытка подключиться к известным сетям, которые есть в эфире:
+// сначала из /wifi.json (в порядке файла), затем резервные.
+// Точку доступа трогает, только если нашлась сеть, к которой стоит подключаться.
+bool S_WiFi::tryKnownNetworks()
+{
+  Serial.println("WiFi: scanning...");
+  int n = WiFi.scanNetworks();
+  if (n <= 0)
+  {
+    Serial.println("WiFi: no networks found");
+    WiFi.scanDelete();
+    return false;
+  }
+
+  // Копируем результаты скана: WiFi.begin() может их сбросить.
+  std::vector<String> visible;
+  visible.reserve(n);
+  for (int i = 0; i < n; i++)
+  {
+    visible.push_back(WiFi.SSID(i));
+  }
+  WiFi.scanDelete();
+  Serial.println("WiFi: " + String(n) + " networks found");
+
+  // 1. Сети из /wifi.json: {"SSID": "password", ...}
   StaticJsonDocument<1024> doc;
-
-  // Чтение JSON-файла
-  if (!fs.readJsonFile("/wifi.json", doc)) {
-    Serial.println("Не удалось прочитать /wifi.json");
-    myConnect();
-    return;
-  }
-
-  // Проверяем, является ли корневой элемент объектом
-  if (!doc.is<JsonObject>()) {
-    Serial.println("/wifi.json имеет неверный формат");
-    myConnect();
-    return;
-  }
-
-  JsonObject config = doc.as<JsonObject>();
-
-  // Перебираем все пары ключ-значение в JSON-объекте
-  for (JsonPair kv : config) {
-    const char* ssid = kv.key().c_str();
-    const char* pass = kv.value().as<const char*>();
-
-    Serial.print("Поиск SSID: ");
-    Serial.println(ssid);
-
-    if (isSSID(ssid)) {
-      Serial.print("Найден SSID: ");
-      Serial.println(ssid);
-
-      WiFi.mode(WIFI_STA);
-      mode = STA;
-      WiFi.begin(ssid, pass);
-
-      int attempt = 0;
-      while (WiFi.status() != WL_CONNECTED && attempt < 50) {
-        delay(500);
-        Serial.print(".");
-        attempt++;
-      }
-
-      isConnected = (WiFi.status() == WL_CONNECTED);
-      if (isConnected) {
-        Serial.println();
-        Serial.print("Подключено. IP: ");
-        Serial.println(WiFi.localIP());
-        break; // Выходим из цикла, так как подключение успешно
-      } else {
-        Serial.println();
-        Serial.println("Не удалось подключиться");
+  if (S_FS::readJsonFile("/wifi.json", doc) && doc.is<JsonObject>())
+  {
+    for (JsonPair kv : doc.as<JsonObject>())
+    {
+      String ssid = kv.key().c_str();
+      String pass = kv.value().as<String>();
+      for (const String& v : visible)
+      {
+        if (v == ssid)
+        {
+          if (connectTo(ssid, pass))
+            return true;
+          break;
+        }
       }
     }
   }
-
-  if (!isConnected) {
-    myConnect();
-  }
-}
-
-//------------------- isSSID -------------------
-bool S_WiFi::isSSID(String ssid)
-//------------------- isSSID -------------------
-{
-  int wifiCount = WiFi.scanNetworks();
-  String tmpSSID;
-  if (wifiCount == 0)
-  {
-    Serial.println("no networks found");
-    S_Mode::setConfigWifiMode("no networks found");
-  }
   else
   {
-    for (int i = 0; i < wifiCount; ++i)
+    Serial.println("WiFi: /wifi.json not found or invalid");
+  }
+
+  // 2. Резервные сети по префиксу имени
+  for (const String& v : visible)
+  {
+    for (const char* prefix : MY_SSID_PREFIXES)
     {
-      tmpSSID = WiFi.SSID(i);
-      if (tmpSSID == ssid)
+      if (v.startsWith(prefix))
       {
-        return true;
+        if (connectTo(v, MY_PASS))
+          return true;
+        break;
       }
     }
   }
   return false;
 }
 
+//------------------- connectTo -------------------
+bool S_WiFi::connectTo(const String& ssid, const String& pass)
+{
+  Serial.print("WiFi: connecting to " + ssid);
+  WiFi.mode(WIFI_STA); // заодно выключает точку доступа
+  WiFi.begin(ssid.c_str(), pass.c_str());
+
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_TIMEOUT_MS)
+  {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED)
+  {
+    onConnected();
+    return true;
+  }
+  Serial.println("WiFi: failed to connect to " + ssid);
+  return false;
+}
+
+//------------------- onConnected -------------------
+void S_WiFi::onConnected()
+{
+  bool wasAP = (mode == MODE_AP);
+  mode = MODE_STA;
+  wasConnected = true;
+  disconnectedSince = 0;
+  Serial.print("WiFi: connected to " + WiFi.SSID() + ", IP: ");
+  Serial.println(WiFi.localIP());
+  if (wasAP)
+  {
+    S_Mode::clearConfigWifiMode("WiFi connected to " + WiFi.SSID());
+  }
+}
+
 //------------------- WiFiLoop -------------------
 void S_WiFi::WiFiLoop()
-//------------------- WiFiLoop -------------------
 {
-  if (mode == AP) {
+  unsigned long nowMs = millis();
+
+  if (mode == MODE_AP)
+  {
+    if (nowMs - lastAttempt < AP_RESCAN_INTERVAL_MS)
+      return;
+    lastAttempt = nowMs;
+
+    // Кто-то подключён к точке доступа (например, настраивает устройство) — не мешаем.
+    if (WiFi.softAPgetStationNum() > 0)
+      return;
+
+    if (tryKnownNetworks())
+      return;
+
+    // Неудачная попытка подключения выключает AP — поднимаем обратно.
+    if (!(WiFi.getMode() & WIFI_AP))
+      startAccessPoint();
     return;
   }
-  int status = WiFi.status();
-  if (status != WL_CONNECTED)
-  {
-    myConnect();
-  }
-};
 
-//------------------- accessPoint -------------------
-bool S_WiFi::accessPoint()
-//------------------- accessPoint -------------------
+  // Режим STA
+  if (WiFi.status() == WL_CONNECTED)
+  {
+    if (!wasConnected)
+      onConnected();
+    return;
+  }
+
+  if (wasConnected)
+  {
+    Serial.println("WiFi: connection lost");
+    wasConnected = false;
+    disconnectedSince = nowMs;
+    lastAttempt = nowMs; // первую минуту даём SDK переподключиться самому
+    return;
+  }
+
+  if (disconnectedSince == 0)
+    disconnectedSince = nowMs;
+
+  if (nowMs - disconnectedSince >= STA_TO_AP_TIMEOUT_MS)
+  {
+    Serial.println("WiFi: no connection for too long, starting access point");
+    startAccessPoint();
+    return;
+  }
+
+  if (nowMs - lastAttempt >= STA_RESCAN_INTERVAL_MS)
+  {
+    lastAttempt = nowMs;
+    tryKnownNetworks();
+  }
+}
+
+//------------------- startAccessPoint -------------------
+bool S_WiFi::startAccessPoint()
 {
-  Serial.println("Trying to create Access Point");
+  Serial.println("WiFi: starting access point");
   WiFi.mode(WIFI_AP);
-  mode = AP;
-  boolean result = WiFi.softAP("ESPsoftAP_01", "pass-to-soft-AP");
-  if (result) {
-    Serial.print("AP created: ");
+  mode = MODE_AP;
+  wasConnected = false;
+  lastAttempt = millis();
+  bool result = WiFi.softAP(AP_SSID, AP_PASS);
+  if (result)
+  {
+    Serial.print("WiFi: AP created: ");
     Serial.print(WiFi.softAPSSID());
     Serial.print(" IP: ");
     Serial.println(WiFi.softAPIP());
     S_Mode::setConfigWifiMode("AP created " + WiFi.softAPSSID());
   }
+  else
+  {
+    Serial.println("WiFi: failed to create AP");
+  }
   return result;
+}
+
+bool S_WiFi::isConnected() const
+{
+  return mode == MODE_STA && WiFi.status() == WL_CONNECTED;
 }

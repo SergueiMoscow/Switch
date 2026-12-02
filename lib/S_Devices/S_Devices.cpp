@@ -12,10 +12,18 @@ S_Devices::S_Devices() {
     buzzerInitialized = false;
     tariffInstance = new S_Tariff(relayInstance);
     triggerCount = 0;
-    setupModules();
+    modulesInitialized = false;
+    // setupModules() здесь НЕ вызывается: объект глобальный, конструктор
+    // выполняется до setup() — до Serial.begin(), S_Mode::begin() и т.п.
+    // Инициализация железа и чтение файлов — только из setup().
 }
 
 void S_Devices::setupModules() {
+    if (modulesInitialized) {
+        Serial.println("S_Devices::setupModules: already initialized, skipped");
+        return;
+    }
+    modulesInitialized = true;
     S_FS fs;
     if (fs.exists("/devices.json")) {
 

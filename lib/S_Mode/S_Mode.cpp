@@ -70,6 +70,13 @@ void S_Mode::setNormalMode(const String& newCause) {
     saveModeToFile();
 }
 
+// Снять режим CONFIG_WIFI
+void S_Mode::clearConfigWifiMode(const String& newCause) {
+    if (mode == MODE_CONFIG_WIFI) {
+        setNormalMode(newCause);
+    }
+}
+
 // Сохранить текущий режим и причину в файл
 void S_Mode::saveModeToFile() {
     DynamicJsonDocument doc(1024);

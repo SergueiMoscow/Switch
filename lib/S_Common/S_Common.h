@@ -17,8 +17,6 @@
 #define HOUR 3
 #define MIN 4
 #define SEC 5
-// #define MILLIS_CHECK_TIME 60*60*1000
-#define MILLIS_CHECK_TIME  10000
 
 
 namespace S_Common
@@ -30,9 +28,13 @@ namespace S_Common
         
         public:
         static String getURL(String url);
-        static void setUTime();
+        // Синхронизирует время по серверам из /time.json (сначала remote, потом local).
+        // Возвращает true, если время удалось установить.
+        static bool setUTime();
         static unsigned long getUTime();
-        static bool checkTime(String url, bool force);
+        // Запрашивает время с url и устанавливает его, только если ответ корректный.
+        static bool checkTime(const String& url);
+        static bool timeSynced;  // время хотя бы раз успешно синхронизировано
         static String getTime(String type);
         static String getTime();
         static String generate_uuid_v4();

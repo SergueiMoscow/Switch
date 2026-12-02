@@ -33,6 +33,8 @@ public:
     static void setConfigMQTTMode(const String& cause);
     static void setConfigOTAMode(const String& cause);
     static void setNormalMode(const String& cause);
+    // Снимает режим CONFIG_WIFI (Wi-Fi восстановлен). Другие режимы не трогает.
+    static void clearConfigWifiMode(const String& cause);
 };
 
 #endif // _S_MODE_H_

@@ -79,6 +79,7 @@ private:
     bool dhtInitialized;
     bool mqInitialized;
     bool buzzerInitialized;
+    bool modulesInitialized;
 
     void initDS18B20(const JsonObject& device);
     void initDHT(const JsonObject& device);

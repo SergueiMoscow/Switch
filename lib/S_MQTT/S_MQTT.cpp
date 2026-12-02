@@ -42,6 +42,7 @@ void S_MQTT::loadConfig() {
     }
 
     if (found) {
+        isConfigured = true; // конфиг есть — loop() будет переподключаться, даже если сейчас нет Wi-Fi
         setServer();
         setRootTopic();
         connect();
@@ -214,7 +215,6 @@ void S_MQTT::connect() {
             Serial.println("Subscribing to: " + subscribeString);
             mqttClient->subscribe(subscribeString.c_str());
             publishStartupInfo();
-            isConfigured = true;
         } else {
             Serial.printf("Failed to connect to MQTT, state: %d\n", mqttClient->state());
         }

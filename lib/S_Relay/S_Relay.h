@@ -12,18 +12,20 @@ struct RelayConfig {
     String name;
     String description;
     String on; // "LOW" или "HIGH"
-    int maxOn; // Максимальное время работы в секундах
+    int maxOn; // Максимальное время работы в секундах, 0 = без ограничения
 };
 
 class S_Relay {
 private:
     int numRelays;
     RelayConfig relays[MAX_RELAYS];
-    unsigned long relayTurnedOn[MAX_RELAYS];
-    unsigned long relayTurnOff[MAX_RELAYS];
+    // Таймеры автоотключения считаются по millis(), а не по now():
+    // now() прыгает при синхронизации времени, millis() — нет.
+    unsigned long relayOnSince[MAX_RELAYS]; // millis() момента запуска таймера
+    unsigned long relayTimerMs[MAX_RELAYS]; // длительность таймера, 0 = таймера нет
 
-    // int getPin(const String& pinStr);
-    void setTimeToTurnOff(int relay, unsigned long sec, const RelayConfig& config);
+    void startOffTimer(int relay, unsigned long sec);
+    void clearOffTimer(int relay);
 
 public:
     S_Relay();
