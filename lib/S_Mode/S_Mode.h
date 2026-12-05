@@ -43,6 +43,8 @@ public:
     static void setNormalMode(const String& cause);
     // Снимает только проблему Wi-Fi (Wi-Fi восстановлен)
     static void clearConfigWifiMode(const String& cause);
+    // Снимает только проблему MQTT (конфигурация появилась)
+    static void clearConfigMQTTMode(const String& cause);
 };
 
 #endif // _S_MODE_H_

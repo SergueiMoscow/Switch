@@ -31,6 +31,7 @@ void S_MQTT::loadConfig() {
         JsonObject settings = kv.value().as<JsonObject>();
         Serial.printf("Found MQTT config: %s\n", kv.key().c_str());
         if (loadActiveConfig(settings)) {
+            activeName = kv.key().c_str();
             found = true;
             break;
         }
@@ -41,6 +42,7 @@ void S_MQTT::loadConfig() {
         setServer();
         setRootTopic();
         connect();
+        S_Mode::clearConfigMQTTMode("MQTT config loaded");
         Serial.println("MQTT settings loaded successfully");
     } else {
         Serial.println("No active MQTT configuration found");
@@ -48,12 +50,7 @@ void S_MQTT::loadConfig() {
 }
 
 bool S_MQTT::loadActiveConfig(const JsonObject& obj) {
-    Serial.println("loadActiveConfig: Raw JSON object: ");
-    serializeJson(obj, Serial);
-    Serial.println();
-    Serial.print("Object Active: ");
-    Serial.println(obj["Active"].as<String>());
-
+    // Объект целиком не печатаем: в нём пароль
     if (obj["Active"].as<int>() == 1) {
         activeConfig.server = obj["Server"] | "";
         activeConfig.port = obj["Port"] | 1883;
@@ -200,6 +197,20 @@ void S_MQTT::setServer() {
         Serial.println("Failed to allocate MQTT buffer");
     }
     mqttClient->setCallback(callback);
+}
+
+void S_MQTT::reload() {
+    Serial.println("S_MQTT.cpp: reloading config");
+    if (mqttClient->connected()) {
+        mqttClient->disconnect();
+    }
+    isConfigured = false;
+    activeName = "";
+    activeConfig = MQTTConfig();
+    activeConfig.periodSec = 10;
+    lastTryConnect = 0; // подключаемся сразу, без паузы между попытками
+    lastPublished = 0;
+    loadConfig();
 }
 
 void S_MQTT::connect() {

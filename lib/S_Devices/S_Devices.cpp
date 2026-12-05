@@ -215,6 +215,14 @@ DynamicJsonDocument S_Devices::getJsonSensorValuesForPublish() {
     return sensorCache; // копия последних показаний, железо не трогаем
 }
 
+String S_Devices::getUnit(const String& deviceName, const String& parameter) const {
+    if (dsInitialized && deviceName == dsConfig.name) return "°C"; // DS18B20: параметр = имя датчика
+    if (parameter == "temperature") return "°C";
+    if (parameter == "humidity") return "%";
+    if (parameter == "gas_ppm") return "ppm";
+    return "";
+}
+
 void S_Devices::callback(const String& topic, const String& value) {
     relayInstance->callback(topic, value, &S_Devices::getDeviceNameFromTopic);
 }

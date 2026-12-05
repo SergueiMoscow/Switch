@@ -21,6 +21,7 @@ void webWifi();
 void webStyle();
 String webMenu(String current);
 void webHome();
+void webMqtt();
 void webFileList();
 String webFooter();
 void webReset();

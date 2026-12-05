@@ -33,6 +33,7 @@ private:
     unsigned long lastTryConnect = 0;
     bool isConfigured = false;
     String rootTopic;
+    String activeName; // имя активного конфига (ключ в mqtt.json)
 
     void loadConfig();
     void setRootTopic();
@@ -47,6 +48,16 @@ public:
     String getSubscribeString();
     void connect();
     void publishStartupInfo();
+
+    // Перечитать mqtt.json и global.json и переподключиться (после правки из веба)
+    void reload();
+    // Для веб-интерфейса
+    bool configured() const { return isConfigured; }
+    bool connected() { return mqttClient && mqttClient->connected(); }
+    int state() { return mqttClient ? mqttClient->state() : -1; }
+    const String& getActiveName() const { return activeName; }
+    const MQTTConfig& getActiveConfig() const { return activeConfig; }
+    const String& getRootTopic() const { return rootTopic; }
 };
 
 #endif

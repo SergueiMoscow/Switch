@@ -108,6 +108,8 @@ public:
     int loop();
     DynamicJsonDocument getJsonSensorValuesForPublish();
     void setupModules();
+    // Единица измерения показания (для веб-интерфейса): "°C", "%", "ppm" или ""
+    String getUnit(const String& deviceName, const String& parameter) const;
     DynamicJsonDocument getJsonAllValuesForPublish();
     // Возвращает число переключённых реле
     int processAutomation(const JsonDocument& sensorValues, const JsonDocument& relayValues);
