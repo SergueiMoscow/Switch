@@ -1,4 +1,11 @@
 #include "S_Web.h"
+#include "S_Devices.h"
+#include "S_MQTT.h"
+
+// Объекты из main.cpp
+extern S_Devices devices;
+extern S_MQTT sMQTT;
+extern PubSubClient mqttClient;
 
 ESP8266WebServer server(80);
 File fsUploadFile;
@@ -122,7 +129,8 @@ void webServerSetup()
   // Без этого server.hasHeader("secret") всегда false
   server.collectHeaders("secret");
 
-  server.on("/", withAuth(test));
+  server.on("/", withAuth(webHome));
+  server.on("/list", withAuth(webFileList)); // JSON со списком файлов (раньше был на "/")
   server.on("/settings", withAuth(webSettings));
   server.on("/reset", withAuth(webReset));
   server.on("/wifi", withAuth(webWifi));
@@ -140,21 +148,129 @@ void webServerLoop()
   server.handleClient();
 }
 
-void test()
+void webFileList()
 {
   S_FS fs = S_FS();
-  // listDir уже возвращает JSON-строку. Раньше она ещё раз оборачивалась
-  // через JSONVar/JSON.stringify и приходила как строка в кавычках.
   server.send(200, "application/json", fs.listDir("/"));
+}
+
+// Подвал страниц: подставляем версию прошивки.
+// Версию с OTA-сервера здесь не запрашиваем — это HTTP-запрос на каждую страницу.
+String webFooter()
+{
+  String footer = S_FS::readFile("footer.htm");
+  footer.replace("%BUILD_VERSION%", S_OTA::getBuildVersion());
+  return footer;
+}
+
+static String formatUptime(unsigned long sec)
+{
+  unsigned long days = sec / 86400;
+  sec %= 86400;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%lud %02lu:%02lu:%02lu", days, sec / 3600, (sec / 60) % 60, sec % 60);
+  return String(buf);
+}
+
+// Значение датчика: дробные — с одним знаком после запятой
+static String formatValue(JsonVariantConst v)
+{
+  if (v.isNull()) return "—";
+  if (v.is<float>() && !v.is<long>())
+  {
+    float f = v.as<float>();
+    return isnan(f) ? String("—") : String(f, 1);
+  }
+  return v.as<String>();
+}
+
+static String tableRow(const String& name, const String& value)
+{
+  return "<tr><td class='tg'>" + name + "</td><td class='tg'>" + value + "</td></tr>";
+}
+
+//--------------------- webHome -------------
+// Главная: реле (с кнопками), датчики, состояние системы.
+void webHome()
+//-------------------------------------------
+{
+  // Переключение реле: POST relay=<имя>&set=on|off, затем redirect (PRG),
+  // чтобы обновление страницы не повторяло команду
+  if (server.method() == HTTP_POST && server.hasArg("relay") && server.hasArg("set"))
+  {
+    String value = server.arg("set") == "on" ? "on" : "off";
+    devices.callback("web/" + server.arg("relay"), value); // имя реле берётся после последнего '/'
+    sMQTT.publish(false); // сразу сообщаем новое состояние (если MQTT подключён)
+    server.sendHeader("Location", "/");
+    server.send(303);
+    return;
+  }
+
+  String html = S_FS::readFile("header.htm");
+  html.replace("</head>", "<meta http-equiv='refresh' content='10'><title>ESP Switch</title></head>");
+  html += webMenu("/");
+  html += "<br><table class='tg'>";
+
+  // Реле
+  DynamicJsonDocument relays = devices.getJsonRelayValuesForPublish();
+  JsonObject relayObj = relays.as<JsonObject>();
+  if (relayObj.size() > 0)
+  {
+    html += "<tr><th class='tg' colspan='2'><b>Relays</b></th></tr>";
+    for (JsonPair kv : relayObj)
+    {
+      String name = htmlEscape(kv.key().c_str());
+      bool on = kv.value().as<String>() == "on";
+      html += "<tr><td class='tg'>" + name + ": <b><font color='" + String(on ? "green'>ON" : "red'>OFF") + "</font></b></td>";
+      html += "<td class='tg'><form method='POST' action='/'>";
+      html += "<input type='hidden' name='relay' value='" + name + "'>";
+      html += "<button type='submit' name='set' value='" + String(on ? "off'>Turn off" : "on'>Turn on") + "</button>";
+      html += "</form></td></tr>";
+    }
+  }
+
+  // Датчики: {"Устройство": {"параметр": значение, ...}, ...}
+  DynamicJsonDocument sensors = devices.getJsonSensorValuesForPublish();
+  JsonObject sensorObj = sensors.as<JsonObject>();
+  if (sensorObj.size() > 0)
+  {
+    html += "<tr><th class='tg' colspan='2'><b>Sensors</b></th></tr>";
+    for (JsonPair dev : sensorObj)
+    {
+      String devName = htmlEscape(dev.key().c_str());
+      if (dev.value().is<JsonObject>())
+      {
+        for (JsonPair param : dev.value().as<JsonObject>())
+          html += tableRow(devName + " / " + htmlEscape(param.key().c_str()), formatValue(param.value()));
+      }
+      else
+        html += tableRow(devName, formatValue(dev.value()));
+    }
+  }
+
+  // Система
+  html += "<tr><th class='tg' colspan='2'><b>System</b></th></tr>";
+  html += tableRow("Time", S_Common::S_Common::getTime());
+  html += tableRow("Uptime", formatUptime(millis() / 1000));
+  if (WiFi.status() == WL_CONNECTED)
+    html += tableRow("Wi-Fi", htmlEscape(WiFi.SSID()) + " (" + String(WiFi.RSSI()) + " dBm), IP " + WiFi.localIP().toString());
+  else
+    html += tableRow("Wi-Fi", "not connected");
+  html += tableRow("MQTT", mqttClient.connected() ? "connected" : "not connected");
+  html += tableRow("Free heap", String(ESP.getFreeHeap()) + " bytes");
+  html += "</table>";
+
+  html += webFooter();
+  server.send(200, "text/html", html);
 }
 
 //---------------------webMenu--------------
 String webMenu(String current)
 //-------------------------------------------
 {
-  static const String menuItems[] = {"Wifi", "Operate", "Settings", "Servers", "Automation", "System", "Update"};
-  static const String menuLinks[] = {"/wifi", "/operate", "/settings", "/servers", "/automation", "/system", "/update"};
-  int menuCount = 7;
+  static const String menuItems[] = {"Home", "Wifi", "Settings", "Files", "Update"};
+  static const String menuLinks[] = {"/", "/wifi", "/settings", "/spiffs", "/update"};
+  int menuCount = 5;
   String output = "<div class=\"page_top\"><div class='page_tabs'><table class='menu'><tr>";
   for (int i = 0; i < menuCount; i++)
   {
@@ -208,7 +324,7 @@ void webSettings()
 //  output += settings.stringReplace(fs.readFile("settings.htm"));
   output += settings.stringReplace(S_FS::readFile("settings.htm"));
   //output += fs.readFile("footer.htm");
-  output += S_FS::readFile("footer.htm");
+  output += webFooter();
   // String output2 = settings.stringReplace(output);
   server.send(200, "text/html", output);
 }
@@ -400,7 +516,7 @@ void webWifi()
   //output += settings.stringReplace(fs.readFile("wifi.htm"));
   output += settings.stringReplace(S_FS::readFile("wifi.htm"));
   //output += fs.readFile("footer.htm");
-  output += S_FS::readFile("footer.htm");
+  output += webFooter();
   // String output2 = settings.stringReplace(output);
   server.send(200, "text/html", output);
 }
