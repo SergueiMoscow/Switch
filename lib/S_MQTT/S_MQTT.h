@@ -14,6 +14,9 @@
 #define MQTT_SETTINGS_FILE "/mqtt.json"
 #define GLOBAL_SETTINGS_FILE "/global.json"
 #define SUBSCRIBE_POSTFIX "set"
+// Таймауты соединения с брокером (по умолчанию 5 с на TCP и 15 с на ответ брокера)
+#define MQTT_CONNECT_TIMEOUT_MS 2000
+#define MQTT_SOCKET_TIMEOUT_SEC 2
 
 struct MQTTConfig {
     String server;
@@ -31,6 +34,11 @@ private:
     MQTTConfig activeConfig;
     unsigned long lastPublished = 0;
     unsigned long lastTryConnect = 0;
+    // Пауза между попытками подключения: растёт от MIN до MAX, пока сервер недоступен.
+    // Каждая попытка блокирует loop (до ~2 с), поэтому частые попытки тормозили бы веб.
+    static const unsigned long RETRY_MIN_MS = 5000;
+    static const unsigned long RETRY_MAX_MS = 120000;
+    unsigned long retryDelay = RETRY_MIN_MS;
     bool isConfigured = false;
     String rootTopic;
     String activeName; // имя активного конфига (ключ в mqtt.json)

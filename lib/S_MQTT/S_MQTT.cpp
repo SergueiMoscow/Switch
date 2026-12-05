@@ -193,6 +193,7 @@ void S_MQTT::setServer() {
     Serial.printf("Setting MQTT server: %s, Port: %d\n", activeConfig.server.c_str(), activeConfig.port);
     mqttClient->setServer(activeConfig.server.c_str(), activeConfig.port);
     mqttClient->setKeepAlive(60);
+    mqttClient->setSocketTimeout(MQTT_SOCKET_TIMEOUT_SEC);
     if (!mqttClient->setBufferSize(MQTT_BUFFER_SIZE)) {
         Serial.println("Failed to allocate MQTT buffer");
     }
@@ -208,7 +209,8 @@ void S_MQTT::reload() {
     activeName = "";
     activeConfig = MQTTConfig();
     activeConfig.periodSec = 10;
-    lastTryConnect = 0; // подключаемся сразу, без паузы между попытками
+    lastTryConnect = millis() - RETRY_MIN_MS; // подключаемся сразу
+    retryDelay = RETRY_MIN_MS;
     lastPublished = 0;
     loadConfig();
 }
@@ -218,23 +220,36 @@ void S_MQTT::connect() {
         Serial.println("WiFi not connected, skipping MQTT connect");
         return;
     }
+    lastTryConnect = millis();
+
+    // Имя сервера разрешаем сами с коротким таймаутом и подключаемся по IP:
+    // иначе PubSubClient ждал бы DNS со стандартным таймаутом
+    IPAddress ip;
+    if (!ip.fromString(activeConfig.server) &&
+        !WiFi.hostByName(activeConfig.server.c_str(), ip, MQTT_CONNECT_TIMEOUT_MS)) {
+        Serial.println("MQTT: can't resolve " + activeConfig.server);
+        retryDelay = min(retryDelay * 2, RETRY_MAX_MS);
+        return;
+    }
+    mqttClient->setServer(ip, activeConfig.port);
 
     String clientId = WiFi.macAddress();
     String user = activeConfig.user.isEmpty() ? "user" : activeConfig.user;
     String password = activeConfig.password.isEmpty() ? "pass" : activeConfig.password;
 
-    Serial.printf("Connecting to MQTT with ID: %s, User: %s\n", clientId.c_str(), user.c_str());
-    if (lastTryConnect == 0 || millis() - lastTryConnect > 10000UL) {
-        if (mqttClient->connect(clientId.c_str(), user.c_str(), password.c_str())) {
-            publish(false);
-            String subscribeString = getSubscribeString();
-            Serial.println("Subscribing to: " + subscribeString);
-            mqttClient->subscribe(subscribeString.c_str());
-            publishStartupInfo();
-        } else {
-            Serial.printf("Failed to connect to MQTT, state: %d\n", mqttClient->state());
-        }
-        lastTryConnect = millis();
+    Serial.printf("Connecting to MQTT %s (%s) with ID: %s, User: %s\n", activeConfig.server.c_str(),
+                  ip.toString().c_str(), clientId.c_str(), user.c_str());
+    if (mqttClient->connect(clientId.c_str(), user.c_str(), password.c_str())) {
+        retryDelay = RETRY_MIN_MS;
+        publish(false);
+        String subscribeString = getSubscribeString();
+        Serial.println("Subscribing to: " + subscribeString);
+        mqttClient->subscribe(subscribeString.c_str());
+        publishStartupInfo();
+    } else {
+        retryDelay = min(retryDelay * 2, RETRY_MAX_MS);
+        Serial.printf("Failed to connect to MQTT, state: %d, next try in %lu s\n", mqttClient->state(),
+                      retryDelay / 1000);
     }
 }
 
@@ -284,6 +299,17 @@ void S_MQTT::publish(bool force) {
         mqttClient->publish(topic.c_str(), value.c_str(), true);
     }
 
+    // Автоматика: <root><реле>/mode и <root><реле>/auto (JSON с порогами и состоянием)
+    DynamicJsonDocument autoDoc = devices->getJsonAutoForPublish();
+    for (JsonPair kv : autoDoc.as<JsonObject>()) {
+        String base = rootTopic + kv.key().c_str();
+        String mode = kv.value()["mode"].as<String>();
+        mqttClient->publish((base + "/mode").c_str(), mode.c_str(), true);
+        String autoPayload;
+        serializeJson(kv.value(), autoPayload);
+        mqttClient->publish((base + "/auto").c_str(), autoPayload.c_str(), true);
+    }
+
     DynamicJsonDocument sensorsDoc = devices->getJsonSensorValuesForPublish();
     JsonObject sensorValues = sensorsDoc.as<JsonObject>();
     if (!sensorValues.isNull()) {
@@ -306,17 +332,13 @@ void S_MQTT::publish(bool force) {
 // Опрос датчиков и автоматика — в S_Devices::loop(), они работают и без MQTT.
 void S_MQTT::loop() {
     unsigned long curMillis = millis();
-    if (curMillis - lastPublished >= activeConfig.periodSec * 1000UL)
-    {
-        if (isConfigured && !mqttClient->connected()) {
-            Serial.println("MQTT not connected, attempting to reconnect");
-            connect();
-        }
-        if (mqttClient->connected()) {
-            Serial.println("S_MQTT.cpp loop publishing: " + S_Common::S_Common::getTime());
-            publish(false);
-            lastPublished = curMillis;
-        }
+    if (isConfigured && !mqttClient->connected() && curMillis - lastTryConnect >= retryDelay) {
+        connect();
+    }
+    if (mqttClient->connected() && curMillis - lastPublished >= activeConfig.periodSec * 1000UL) {
+        Serial.println("S_MQTT.cpp loop publishing: " + S_Common::S_Common::getTime());
+        publish(false);
+        lastPublished = curMillis;
     }
     mqttClient->loop();
 }

@@ -36,6 +36,11 @@ public:
     DynamicJsonDocument getJsonRelayValuesForPublish();
     void callback(const String& topic, const String& value, const String& (*getDeviceNameFromTopic)(const String&));
     int loop();
+
+    int indexOf(const String& name);
+    bool isOn(int relay);
+    // Команда реле: "on", "off" или число секунд работы. false — нет реле или неверное значение
+    bool command(const String& name, const String& value, const String& caller);
 };
 
 #endif

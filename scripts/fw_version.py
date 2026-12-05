@@ -1,4 +1,4 @@
-# Передаёт версию прошивки (YYMMDD_HH, время сборки) в S_OTA.cpp как FW_BUILD_VERSION.
+# Передаёт версию прошивки (YYMMDD_HHMM, время сборки) в S_OTA.cpp как FW_BUILD_VERSION.
 #
 # Раньше версия бралась из __DATE__/__TIME__ внутри S_OTA.cpp — это время компиляции
 # ЭТОГО файла. При инкрементальной сборке он не пересобирался, и версия «застревала».
@@ -8,7 +8,7 @@ import datetime
 
 Import("env")
 
-version = datetime.datetime.now().strftime("%y%m%d_%H")
+version = datetime.datetime.now().strftime("%y%m%d_%H%M")
 print("Firmware version: " + version)
 
 

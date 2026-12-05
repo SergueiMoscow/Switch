@@ -1,5 +1,8 @@
 #include "S_Devices.h"
 
+// Команды приходят в <root>set/... (см. SUBSCRIBE_POSTFIX в S_MQTT.h)
+#define SET_TOPIC "set"
+
 S_Devices::S_Devices() {
     dsInstance = nullptr;
     relayInstance = new S_Relay();
@@ -50,12 +53,27 @@ void S_Devices::setupModules() {
                 initDHT(device);
                 dhtInitialized = true;
             } else if (type == "MQ" && !mqInitialized) {
+                if (analogInUse) {
+                    Serial.println("MQ skipped: A0 is already used");
+                    continue;
+                }
+                analogInUse = true;
                 initMQ(device);
                 mqInitialized = true;
             } else if (type == "Buzzer" && !buzzerInitialized) {
                 initBuzzer(device);
                 buzzerInitialized = true;
+            } else if (type == "Pressure" && pressureInstance == nullptr) {
+                initPressure(device);
             } else if (type == "Relay") {
+                String relayName = device["name"] | "";
+                if (device.containsKey("auto")) {
+                    autoCtl.add(relayName, device["auto"].as<JsonObjectConst>());
+                    continue;
+                }
+                if (autoCtl.addFromTriggers(relayName, device["triggers"].as<JsonArrayConst>())) {
+                    continue;
+                }
                 JsonArray triggersArray = device["triggers"];
                 for (JsonVariant v : triggersArray) {
                     if (triggerCount >= 8) break;
@@ -70,7 +88,9 @@ void S_Devices::setupModules() {
                 }
             }
         }
-        Serial.println("Initialized " + String(triggerCount) + " automation triggers");
+        autoCtl.loadState();
+        Serial.println("Initialized " + String(autoCtl.count()) + " thermostats, " + String(triggerCount) +
+                       " other automation triggers");
     } else {
         S_Mode::setConfigMQTTMode("No devices.json found");
         return;
@@ -100,10 +120,11 @@ void S_Devices::initDS18B20(const JsonObject& device) {
     dsInstance = &S_DS::getInstance(pin);
 
     JsonArray sensors = device["sensors"].as<JsonArray>();
-    dsConfig.sensorCount = min(int(sensors.size()), 2);
+    dsConfig.sensorCount = min(int(sensors.size()), S_DS::MAX_SENSORS);
     for (int i = 0; i < dsConfig.sensorCount; i++) {
         dsConfig.sensors[i].name = sensors[i]["name"] | "";
         dsConfig.sensors[i].description = sensors[i]["description"] | "";
+        dsConfig.sensors[i].address = sensors[i]["address"] | "";
     }
 
     Serial.println("S_Devices::initDS18B20 completed, dsInstance: " + String((unsigned long)dsInstance, HEX));
@@ -163,6 +184,16 @@ void S_Devices::initBuzzer(const JsonObject& device) {
     Serial.println("S_Devices::initBuzzer completed on pin " + String(pin));
 }
 
+void S_Devices::initPressure(const JsonObject& device) {
+    if (analogInUse) {
+        Serial.println("Pressure sensor skipped: A0 is already used");
+        return;
+    }
+    analogInUse = true;
+    pressureName = device["name"] | "Pressure";
+    pressureInstance = new S_Pressure(S_Common::getPin(device["pin"] | "A0"), device);
+}
+
 float S_Devices::getTemperature(const String& deviceName, const String& sensorName) {
     JsonVariantConst value = sensorCache[deviceName][sensorName];
     if (value.isNull()) {
@@ -182,21 +213,36 @@ void S_Devices::readSensors() {
     JsonObject result = sensorCache.to<JsonObject>();
 
     if (dsInitialized && dsInstance != nullptr) {
-        float* temperatures = dsInstance->getTemperature();
-        int found = dsInstance->getSensorsCount();
+        dsInstance->requestTemperatures();
         JsonObject sensorValues = result.createNestedObject(dsConfig.name);
+        bool missing = false;
         for (int i = 0; i < dsConfig.sensorCount; i++) {
-            // Датчиков на шине может оказаться меньше, чем описано в конфиге
-            bool available = (temperatures != nullptr && i < found);
-            sensorValues[dsConfig.sensors[i].name] = available ? temperatures[i] : NAN;
+            const String& address = dsConfig.sensors[i].address;
+            float t = address.isEmpty() ? dsInstance->getTempByIndex(i) : dsInstance->getTempByAddress(address);
+            if (isnan(t)) missing = true;
+            sensorValues[dsConfig.sensors[i].name] = t;
+        }
+        // Датчик пропал или подключён после старта — ищем заново к следующему опросу
+        if (missing || dsInstance->getSensorsCount() < dsConfig.sensorCount) {
+            dsInstance->scan();
         }
     }
 
     if (dhtInitialized && dhtInstance != nullptr) {
         dhtInstance->read();
+        // Последнее удачное чтение старше минуты — показания устарели
+        bool fresh = dhtInstance->isFresh(60000);
         JsonObject dhtValues = result.createNestedObject(dhtConfig.name);
-        dhtValues["temperature"] = dhtInstance->getTemperature();
-        dhtValues["humidity"] = dhtInstance->getHumidity();
+        dhtValues["temperature"] = fresh ? dhtInstance->getTemperature() : NAN;
+        dhtValues["humidity"] = fresh ? dhtInstance->getHumidity() : NAN;
+    }
+
+    if (pressureInstance != nullptr) {
+        pressureInstance->read();
+        JsonObject values = result.createNestedObject(pressureName);
+        float p = pressureInstance->getPressure();
+        values["pressure"] = isnan(p) ? NAN : roundf(p * 100) / 100;
+        values["voltage"] = roundf(pressureInstance->getVoltage() * 100) / 100;
     }
 
     if (mqInitialized && mqInstance != nullptr) {
@@ -220,11 +266,71 @@ String S_Devices::getUnit(const String& deviceName, const String& parameter) con
     if (parameter == "temperature") return "°C";
     if (parameter == "humidity") return "%";
     if (parameter == "gas_ppm") return "ppm";
+    if (pressureInstance != nullptr && deviceName == pressureName) {
+        if (parameter == "pressure") return pressureInstance->getUnit();
+        if (parameter == "voltage") return "V";
+    }
     return "";
 }
 
 void S_Devices::callback(const String& topic, const String& value) {
-    relayInstance->callback(topic, value, &S_Devices::getDeviceNameFromTopic);
+    // Всё, что после "/set/": "<реле>" или "<реле>/<параметр>"
+    int setPos = topic.indexOf("/" SET_TOPIC "/");
+    String rest = setPos >= 0 ? topic.substring(setPos + strlen(SET_TOPIC) + 2) : getDeviceNameFromTopic(topic);
+    int slash = rest.indexOf('/');
+    if (slash < 0) {
+        relayCommand(rest, value, "mqtt");
+        return;
+    }
+    String relay = rest.substring(0, slash);
+    String param = rest.substring(slash + 1);
+    bool ok = param == "mode" ? setAutoMode(relay, value) : setAutoThreshold(relay, param, value.toFloat());
+    if (!ok) {
+        Serial.println("Automation command rejected: " + rest + " = " + value);
+    }
+}
+
+bool S_Devices::relayCommand(const String& relay, const String& value, const String& source) {
+    if (autoCtl.isControlling(relay)) {
+        Serial.println("Relay " + relay + " is controlled by automation, command '" + value + "' from " + source +
+                       " ignored");
+        return false;
+    }
+    return relayInstance->command(relay, value, source);
+}
+
+bool S_Devices::setAutoMode(const String& relay, const String& mode) {
+    if (!autoCtl.setMode(relay, mode)) return false;
+    autoCtl.loop(sensorCache, relayInstance, mqttOnline); // применяем сразу, не ждём опроса
+    return true;
+}
+
+bool S_Devices::setAutoThreshold(const String& relay, const String& key, float value) {
+    if (!autoCtl.setThreshold(relay, key, value)) return false;
+    autoCtl.loop(sensorCache, relayInstance, mqttOnline);
+    return true;
+}
+
+bool S_Devices::setAuto(const String& relay, const String& mode, float onAt, float offAt) {
+    if (!autoCtl.setThresholds(relay, onAt, offAt) || !autoCtl.setMode(relay, mode)) return false;
+    autoCtl.loop(sensorCache, relayInstance, mqttOnline);
+    return true;
+}
+
+DynamicJsonDocument S_Devices::getJsonAutoForPublish() {
+    DynamicJsonDocument doc(1024);
+    autoCtl.toJson(doc.to<JsonObject>());
+    return doc;
+}
+
+String S_Devices::getDsInfo() {
+    if (!dsInitialized || dsInstance == nullptr) return "";
+    String info;
+    for (int i = 0; i < dsInstance->getSensorsCount(); i++) {
+        if (i > 0) info += ", ";
+        info += dsInstance->getAddress(i);
+    }
+    return info.isEmpty() ? String("none found") : info;
 }
 
 const String& S_Devices::getDeviceNameFromTopic(const String& topic) {
@@ -278,6 +384,7 @@ int S_Devices::loop() {
         lastSensorRead = nowMs;
         sensorsEverRead = true;
         readSensors();
+        changes += autoCtl.loop(sensorCache, relayInstance, mqttOnline);
         DynamicJsonDocument relayValues = getJsonRelayValuesForPublish();
         int automationChanges = processAutomation(sensorCache, relayValues);
         if (automationChanges > 0) {

@@ -20,6 +20,8 @@ public:
     bool read(); // Читает данные с датчика
     float getTemperature(); // Возвращает последнюю температуру
     float getHumidity(); // Возвращает последнюю влажность
+    // Было ли удачное чтение за последние maxAgeMs (иначе показания устарели)
+    bool isFresh(unsigned long maxAgeMs) const;
 };
 
 #endif

@@ -33,7 +33,8 @@ void S_OTA::autoUpdate()
   String serverVersion = getServerVersion("");
   String buildVersion = getBuildVersion();
   Serial.println("Server " + serverVersion + " local: " + buildVersion);
-  // Версии вида YYMMDD_HH сравниваются как строки
+  // Версии вида YYMMDD_HHMM сравниваются как строки (старый формат YYMMDD_HH
+  // сравнивается с новым корректно, кроме сборок одного и того же дня)
   if (serverVersion == "0" || serverVersion <= buildVersion)
     return;
 

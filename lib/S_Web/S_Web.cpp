@@ -352,33 +352,88 @@ static String formatValue(JsonVariantConst v)
 void webHome()
 //-------------------------------------------
 {
-  // Переключение реле: POST relay=<имя>&set=on|off
-  if (isPost() && server.hasArg("relay") && server.hasArg("set"))
+  if (isPost())
   {
-    String value = server.arg("set") == "on" ? "on" : "off";
-    devices.callback("web/" + server.arg("relay"), value); // имя реле берётся после последнего '/'
+    String relay = server.arg("relay");
+    String msg;
+    if (server.arg("action") == "auto")
+    {
+      // Режим и пороги автоматики
+      if (!devices.setAuto(relay, server.arg("mode"), server.arg("on").toFloat(), server.arg("off").toFloat()))
+        msg = relay + ": not saved, check thresholds (hysteresis required)";
+      else
+        msg = relay + ": automation saved";
+    }
+    else if (server.hasArg("set"))
+    {
+      // Переключение реле: relay=<имя>&set=on|off
+      if (!devices.relayCommand(relay, server.arg("set") == "on" ? "on" : "off", "web"))
+        msg = relay + " is controlled by automation. Switch it to manual first";
+    }
     sMQTT.publish(false); // сразу сообщаем новое состояние (если MQTT подключён)
-    redirect("/");
+    redirect("/", msg);
     return;
   }
 
-  String html = pageStart("Home", "/", "<meta http-equiv='refresh' content='15;url=/'>");
+  // Автообновление раз в 15 с, но не пока открыты настройки автоматики или идёт ввод
+  String html = pageStart("Home", "/",
+                          "<script>setInterval(function(){if(!document.querySelector('details[open]')&&"
+                          "!document.activeElement.matches('input,select'))location.replace('/')},15000)</script>");
 
   // Реле
   DynamicJsonDocument relays = devices.getJsonRelayValuesForPublish();
   JsonObject relayObj = relays.as<JsonObject>();
   if (relayObj.size() > 0)
   {
+    const S_Auto& automation = devices.getAuto();
     html += "<div class='card'><h2>Relays</h2>";
     for (JsonPair kv : relayObj)
     {
-      String name = htmlEscape(kv.key().c_str());
+      String name = kv.key().c_str();
+      String nameHtml = htmlEscape(name);
       bool on = kv.value().as<String>() == "on";
-      html += "<div class='row'><span><b>" + name + "</b> " + (on ? pill("ON", "on") : pill("OFF")) + "</span>";
-      html += "<form class='in' method='POST' action='/'><input type='hidden' name='relay' value='" + name + "'>";
-      html += on ? "<button name='set' value='off' class='sec'>Turn off</button>"
-                 : "<button name='set' value='on'>Turn on</button>";
-      html += "</form></div>";
+      const S_Auto::Thermostat* t = automation.find(name);
+      bool controlled = automation.isControlling(name);
+
+      html += "<div class='relay'><div class='row'><span><b>" + nameHtml + "</b> " +
+              (on ? pill("ON", "on") : pill("OFF"));
+      if (t)
+        html += " " + pill(S_Auto::modeName(t->mode), t->mode == S_Auto::MANUAL ? "" : "auto");
+      html += "</span>";
+      if (controlled)
+        html += "<span class='muted'>automatic</span>";
+      else
+      {
+        html += "<form class='in' method='POST' action='/'>" + hiddenField("relay", name);
+        html += on ? "<button name='set' value='off' class='sec'>Turn off</button>"
+                   : "<button name='set' value='on'>Turn on</button>";
+        html += "</form>";
+      }
+      html += "</div>";
+
+      if (t)
+      {
+        String unit = devices.getUnit(t->device, t->parameter);
+        String value = isnan(t->value) ? String("no data") : String(t->value, 1) + " " + unit;
+        String onLabel = t->heat ? "On below" : "On above";
+        String offLabel = t->heat ? "Off above" : "Off below";
+        html += "<div class='muted'>" + htmlEscape(t->device + " · " + t->parameter) + ": <b>" + value + "</b> &middot; " +
+                onLabel + " " + String(t->onAt, 1) + " &middot; " + offLabel + " " + String(t->offAt, 1) +
+                (t->status.length() ? " &middot; " + htmlEscape(t->status) : "") + "</div>";
+        html += "<details><summary>Automation settings</summary><form method='POST' action='/'>" +
+                hiddenField("action", "auto") + hiddenField("relay", name) + "<div class='f3'>";
+        html += "<div><label>Mode</label><select name='mode'>";
+        for (S_Auto::Mode m : {S_Auto::AUTO, S_Auto::BACKUP, S_Auto::MANUAL})
+          html += "<option value='" + S_Auto::modeName(m) + "'" + (m == t->mode ? " selected" : "") + ">" +
+                  S_Auto::modeName(m) + "</option>";
+        html += "</select></div>";
+        html += inputField(onLabel + ", " + unit, "on", String(t->onAt, 1), "number", "step='0.1' required");
+        html += inputField(offLabel + ", " + unit, "off", String(t->offAt, 1), "number", "step='0.1' required");
+        html += "</div><p class='muted'>auto: the device controls the relay. backup: Home Assistant controls it "
+                "while MQTT is online, the device takes over when MQTT is lost. manual: commands only.</p>"
+                "<div class='acts'><button>Save</button></div></form></details>";
+      }
+      html += "</div>";
     }
     html += "</div>";
   }
@@ -867,6 +922,9 @@ void webUpdate()
                                    String(ESP.getFreeSketchSpace() / 1024) + " KB");
   html += row("Flash", String(ESP.getFlashChipRealSize() / 1024 / 1024) + " MB");
   html += row("Chip ID", String(ESP.getChipId(), HEX));
+  String ds = devices.getDsInfo();
+  if (ds.length() > 0)
+    html += row("DS18B20 on bus", "<small>" + ds + "</small>");
   html += "</div>";
 
   html += "<div class='card'><h2>Firmware update</h2>";

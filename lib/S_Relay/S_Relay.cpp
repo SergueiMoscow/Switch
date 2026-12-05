@@ -107,36 +107,44 @@ void S_Relay::clearOffTimer(int relay) {
     relayTimerMs[relay] = 0;
 }
 
-void S_Relay::callback(const String& topic, const String& value, const String& (*getDeviceNameFromTopic)(const String&)) {
-// void S_Relay::callback(const String& topic, const String& value, const String& name) {
-    Serial.println("S_Relay::callback");
-    String name = getDeviceNameFromTopic(topic);
-    Serial.println("Relay callback: topic = " + topic + ", value = " + value + ", name = " + name);
-    RelayConfig* relay = getRelayByName(name);
-    if (relay == nullptr) {
-        Serial.println("Relay not found: " + name);
-        return;
+int S_Relay::indexOf(const String& name) {
+    for (int i = 0; i < numRelays; i++) {
+        if (relays[i].name == name) return i;
     }
+    return -1;
+}
 
-    int relayIdx = getRelayByPin(S_Common::getPin(relay->pin));
-    Serial.println("Relay index: " + String(relayIdx));
+bool S_Relay::isOn(int relay) {
+    if (relay < 0 || relay >= numRelays) return false;
+    int onValue = (relays[relay].on == "LOW") ? LOW : HIGH;
+    return digitalRead(S_Common::getPin(relays[relay].pin)) == onValue;
+}
+
+bool S_Relay::command(const String& name, const String& value, const String& caller) {
+    int relayIdx = indexOf(name);
     if (relayIdx == -1) {
-        Serial.println("Relay pin not found: " + String(S_Common::getPin(relay->pin)));
-        return;
+        Serial.println("Relay not found: " + name);
+        return false;
     }
-
     String upperValue = value;
     upperValue.toUpperCase();
 
     if (upperValue == "ON") {
-        changeRelay(relayIdx, "on", "callback");
+        changeRelay(relayIdx, "on", caller);
         startOffTimer(relayIdx, 0);
     } else if (upperValue == "OFF") {
-        changeRelay(relayIdx, "off", "callback"); // таймер сбрасывается в changeRelay
+        changeRelay(relayIdx, "off", caller); // таймер сбрасывается в changeRelay
     } else if (value.toInt() > 0) {
-        changeRelay(relayIdx, "on", "callback");
+        changeRelay(relayIdx, "on", caller);
         startOffTimer(relayIdx, (unsigned long)value.toInt());
+    } else {
+        return false;
     }
+    return true;
+}
+
+void S_Relay::callback(const String& topic, const String& value, const String& (*getDeviceNameFromTopic)(const String&)) {
+    command(getDeviceNameFromTopic(topic), value, "callback");
 }
 
 int S_Relay::loop() {
