@@ -151,14 +151,23 @@ int S_Auto::loop(const JsonDocument& sensors, S_Relay* relays, bool mqttOnline) 
             wantOn = t.fail == "on";
             t.status = "sensor error: " + t.fail;
         } else {
+            bool offZone = t.heat ? t.value > t.offAt : t.value < t.offAt;
             if (t.heat) {
                 if (t.value < t.onAt) wantOn = true;
-                else if (t.value > t.offAt) wantOn = false;
+                else if (offZone) wantOn = false;
             } else {
                 if (t.value > t.onAt) wantOn = true;
-                else if (t.value < t.offAt) wantOn = false;
+                else if (offZone) wantOn = false;
+            }
+            if (t.locked && offZone) {
+                t.locked = false; // цель достигнута — блокировку снимаем
+                Serial.println("S_Auto: " + t.relay + ": unlocked, value reached off threshold");
             }
             t.status = wantOn ? "on" : "idle";
+        }
+        if (t.locked) {
+            wantOn = false;
+            t.status = "locked: max on time reached";
         }
 
         if (wantOn != isOn) {
@@ -169,11 +178,20 @@ int S_Auto::loop(const JsonDocument& sensors, S_Relay* relays, bool mqttOnline) 
     return changes;
 }
 
+void S_Auto::maxOnReached(const String& relay) {
+    Thermostat* t = findMutable(relay);
+    if (t == nullptr || !controlling(*t)) return;
+    t->locked = true;
+    t->status = "locked: max on time reached";
+    Serial.println("S_Auto: " + relay + ": max on time reached, locked");
+}
+
 bool S_Auto::setMode(const String& relay, const String& modeName_) {
     Thermostat* t = findMutable(relay);
     Mode mode;
     if (t == nullptr || !parseMode(modeName_, mode)) return false;
     t->mode = mode;
+    t->locked = false; // пользователь вмешался — снимаем блокировку
     Serial.println("S_Auto: " + relay + " mode " + modeName_);
     saveState();
     return true;
@@ -189,6 +207,7 @@ bool S_Auto::setThreshold(const String& relay, const String& key, float value) {
     if (!validate(changed)) return false;
     t->onAt = changed.onAt;
     t->offAt = changed.offAt;
+    t->locked = false;
     Serial.printf("S_Auto: %s %s = %.2f\n", relay.c_str(), key.c_str(), value);
     saveState();
     return true;
@@ -203,6 +222,7 @@ bool S_Auto::setThresholds(const String& relay, float onAt, float offAt) {
     if (!validate(changed)) return false;
     t->onAt = onAt;
     t->offAt = offAt;
+    t->locked = false;
     saveState();
     return true;
 }
@@ -217,6 +237,7 @@ void S_Auto::toJson(JsonObject out) const {
         o[onKey(t)] = t.onAt;
         o[offKey(t)] = t.offAt;
         o["active"] = controlling(t);
+        o["locked"] = t.locked;
         o["status"] = t.status;
     }
 }

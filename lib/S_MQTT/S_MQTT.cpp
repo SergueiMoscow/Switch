@@ -58,6 +58,8 @@ bool S_MQTT::loadActiveConfig(const JsonObject& obj) {
         activeConfig.password = obj["Password"] | "";
         activeConfig.periodSec = obj["Period"] | 10;
         activeConfig.active = true;
+        activeConfig.discovery = obj["Discovery"] | true;
+        activeConfig.discoveryPrefix = obj["DiscoveryPrefix"] | "homeassistant";
 
         if (activeConfig.periodSec < 10) {
             activeConfig.periodSec = 10;
@@ -160,6 +162,8 @@ void callback(char* topic, byte* msg, unsigned int len) {
         } else {
             Serial.println("Failed to parse time JSON or no unixtime field");
         }
+    } else if (!topicStr.startsWith(sMQTT.getRootTopic())) {
+        sMQTT.onHomeAssistantStatus(topicStr, message);
     } else if (topicStr.endsWith("/set/sendFile")) {
         DynamicJsonDocument doc(1024);
         DeserializationError error = deserializeJson(doc, message);
@@ -203,6 +207,8 @@ void S_MQTT::setServer() {
 void S_MQTT::reload() {
     Serial.println("S_MQTT.cpp: reloading config");
     if (mqttClient->connected()) {
+        // При штатном отключении брокер LWT не публикует — сообщаем сами
+        mqttClient->publish(getStatusTopic().c_str(), "offline", true);
         mqttClient->disconnect();
     }
     isConfigured = false;
@@ -239,8 +245,16 @@ void S_MQTT::connect() {
 
     Serial.printf("Connecting to MQTT %s (%s) with ID: %s, User: %s\n", activeConfig.server.c_str(),
                   ip.toString().c_str(), clientId.c_str(), user.c_str());
-    if (mqttClient->connect(clientId.c_str(), user.c_str(), password.c_str())) {
+    String statusTopic = getStatusTopic();
+    if (mqttClient->connect(clientId.c_str(), user.c_str(), password.c_str(), statusTopic.c_str(), 0, true,
+                            "offline")) {
         retryDelay = RETRY_MIN_MS;
+        mqttClient->publish(statusTopic.c_str(), "online", true);
+        if (activeConfig.discovery) {
+            publishDiscovery();
+            // HA после перезапуска публикует сюда "online" — тогда повторим discovery
+            mqttClient->subscribe((activeConfig.discoveryPrefix + "/status").c_str());
+        }
         publish(false);
         String subscribeString = getSubscribeString();
         Serial.println("Subscribing to: " + subscribeString);
@@ -281,6 +295,10 @@ void S_MQTT::publish(const String& topic, const String& payload) {
 void S_MQTT::publish(bool force) {
     if (!mqttClient->connected() && !force) return;
 
+    // Подтверждаем доступность каждый раз: при переподключении с тем же ID брокер может
+    // опубликовать LWT "offline" старой сессии уже после нашего "online"
+    mqttClient->publish(getStatusTopic().c_str(), "online", true);
+
     String publishTopic = rootTopic + "state";
     DynamicJsonDocument devicesDoc = devices->getJsonAllValuesForPublish();
     JsonObject devicesValues = devicesDoc.as<JsonObject>();
@@ -310,6 +328,15 @@ void S_MQTT::publish(bool force) {
         mqttClient->publish((base + "/auto").c_str(), autoPayload.c_str(), true);
     }
 
+    // Таймеры: <root><реле>/max_on (секунды, 0 = без ограничения), <root><реле>/timer (осталось секунд)
+    DynamicJsonDocument timersDoc(384);
+    devices->getRelays().timersToJson(timersDoc.to<JsonObject>());
+    for (JsonPair kv : timersDoc.as<JsonObject>()) {
+        String base = rootTopic + kv.key().c_str();
+        mqttClient->publish((base + "/max_on").c_str(), kv.value()["max_on"].as<String>().c_str(), true);
+        mqttClient->publish((base + "/timer").c_str(), kv.value()["left"].as<String>().c_str(), true);
+    }
+
     DynamicJsonDocument sensorsDoc = devices->getJsonSensorValuesForPublish();
     JsonObject sensorValues = sensorsDoc.as<JsonObject>();
     if (!sensorValues.isNull()) {
@@ -334,6 +361,11 @@ void S_MQTT::loop() {
     unsigned long curMillis = millis();
     if (isConfigured && !mqttClient->connected() && curMillis - lastTryConnect >= retryDelay) {
         connect();
+    }
+    if (discoveryPending && mqttClient->connected()) {
+        discoveryPending = false;
+        publishDiscovery();
+        publish(false); // HA только что подписался — сразу отдаём состояние
     }
     if (mqttClient->connected() && curMillis - lastPublished >= activeConfig.periodSec * 1000UL) {
         Serial.println("S_MQTT.cpp loop publishing: " + S_Common::S_Common::getTime());

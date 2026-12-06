@@ -14,6 +14,9 @@ public:
   // из режима точки доступа периодически ищет известные сети.
   void WiFiLoop();
   bool isConnected() const;
+  // Вызывается во время ожидания подключения (до 15 с на сеть), чтобы не замирали
+  // таймеры реле: насос с max_on должен выключиться вовремя и без Wi-Fi
+  void setIdleCallback(void (*callback)()) { idleCallback = callback; }
 
 private:
   enum WiFiMode { MODE_STA, MODE_AP };
@@ -22,6 +25,7 @@ private:
   bool wasConnected = false;
   unsigned long disconnectedSince = 0; // millis() момента потери связи
   unsigned long lastAttempt = 0;       // millis() последнего скана/попытки
+  void (*idleCallback)() = nullptr;
 
   bool tryKnownNetworks();
   bool connectTo(const String& ssid, const String& pass);

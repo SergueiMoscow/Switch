@@ -105,10 +105,17 @@ bool S_WiFi::connectTo(const String& ssid, const String& pass)
   WiFi.begin(ssid.c_str(), pass.c_str());
 
   unsigned long start = millis();
+  unsigned long lastDot = start;
   while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_TIMEOUT_MS)
   {
-    delay(500);
-    Serial.print(".");
+    delay(50);
+    if (idleCallback)
+      idleCallback();
+    if (millis() - lastDot >= 500)
+    {
+      lastDot = millis();
+      Serial.print(".");
+    }
   }
   Serial.println();
 

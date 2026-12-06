@@ -347,6 +347,19 @@ static String formatValue(JsonVariantConst v)
   return htmlEscape(v.as<String>());
 }
 
+// Форма максимального времени работы реле
+static String maxOnForm(const String& relay, unsigned long maxOn)
+{
+  return "<form method='POST' action='/' class='mt'>" + hiddenField("action", "max_on") + hiddenField("relay", relay) +
+         "<div class='f2'>" +
+         inputField("Max on time (0 = no limit)", "max_on", maxOn ? S_Relay::formatDuration(maxOn) : String("0"),
+                    "text", "placeholder='50, 30m, 4h, 1h30m' required") +
+         "<div class='acts' style='align-items:end'><button>Save</button></div></div>"
+         "<p class='muted'>The relay turns off by itself after this time, even without Wi-Fi. "
+         "Applies to any switch-on: web, MQTT, automation. If automation keeps the relay on longer, "
+         "it stops until the sensor reaches the off threshold or you change the settings.</p></form>";
+}
+
 //--------------------- webHome -------------
 // Главная: реле (с кнопками), датчики, состояние системы.
 void webHome()
@@ -363,6 +376,13 @@ void webHome()
         msg = relay + ": not saved, check thresholds (hysteresis required)";
       else
         msg = relay + ": automation saved";
+    }
+    else if (server.arg("action") == "max_on")
+    {
+      if (!devices.setMaxOn(relay, server.arg("max_on")))
+        msg = relay + ": wrong time. Examples: 50, 30m, 4h, 1h30m, 0 (no limit)";
+      else
+        msg = relay + ": max on time saved";
     }
     else if (server.hasArg("set"))
     {
@@ -394,11 +414,21 @@ void webHome()
       bool on = kv.value().as<String>() == "on";
       const S_Auto::Thermostat* t = automation.find(name);
       bool controlled = automation.isControlling(name);
+      const S_Relay& relayList = devices.getRelays();
+      int idx = relayList.indexOf(name);
+      unsigned long maxOn = idx >= 0 ? relayList.get(idx).maxOn : 0;
+      unsigned long left = idx >= 0 ? relayList.remainingSec(idx) : 0;
 
       html += "<div class='relay'><div class='row'><span><b>" + nameHtml + "</b> " +
               (on ? pill("ON", "on") : pill("OFF"));
       if (t)
+      {
         html += " " + pill(S_Auto::modeName(t->mode), t->mode == S_Auto::MANUAL ? "" : "auto");
+        if (t->locked)
+          html += " " + pill("locked", "err");
+      }
+      if (on && left > 0)
+        html += " <span class='muted'>off in " + S_Relay::formatDuration(left) + "</span>";
       html += "</span>";
       if (controlled)
         html += "<span class='muted'>automatic</span>";
@@ -406,7 +436,8 @@ void webHome()
       {
         html += "<form class='in' method='POST' action='/'>" + hiddenField("relay", name);
         html += on ? "<button name='set' value='off' class='sec'>Turn off</button>"
-                   : "<button name='set' value='on'>Turn on</button>";
+                   : "<button name='set' value='on'>Turn on" +
+                         (maxOn ? " for " + S_Relay::formatDuration(maxOn) : String("")) + "</button>";
         html += "</form>";
       }
       html += "</div>";
@@ -420,7 +451,7 @@ void webHome()
         html += "<div class='muted'>" + htmlEscape(t->device + " · " + t->parameter) + ": <b>" + value + "</b> &middot; " +
                 onLabel + " " + String(t->onAt, 1) + " &middot; " + offLabel + " " + String(t->offAt, 1) +
                 (t->status.length() ? " &middot; " + htmlEscape(t->status) : "") + "</div>";
-        html += "<details><summary>Automation settings</summary><form method='POST' action='/'>" +
+        html += "<details><summary>Settings</summary><form method='POST' action='/'>" +
                 hiddenField("action", "auto") + hiddenField("relay", name) + "<div class='f3'>";
         html += "<div><label>Mode</label><select name='mode'>";
         for (S_Auto::Mode m : {S_Auto::AUTO, S_Auto::BACKUP, S_Auto::MANUAL})
@@ -431,8 +462,11 @@ void webHome()
         html += inputField(offLabel + ", " + unit, "off", String(t->offAt, 1), "number", "step='0.1' required");
         html += "</div><p class='muted'>auto: the device controls the relay. backup: Home Assistant controls it "
                 "while MQTT is online, the device takes over when MQTT is lost. manual: commands only.</p>"
-                "<div class='acts'><button>Save</button></div></form></details>";
+                "<div class='acts'><button>Save</button></div></form>" +
+                maxOnForm(name, maxOn) + "</details>";
       }
+      else
+        html += "<details><summary>Settings</summary>" + maxOnForm(name, maxOn) + "</details>";
       html += "</div>";
     }
     html += "</div>";
@@ -545,6 +579,7 @@ void webMqtt()
       c["Password"] = password;
       c["Period"] = period >= 10 ? period : 10;
       c["Active"] = active ? 1 : 0;
+      c["Discovery"] = server.hasArg("discovery");
       msg = "Saved " + name;
     }
 
@@ -574,6 +609,7 @@ void webMqtt()
     html += row("User", active.user.isEmpty() ? String("&mdash;") : htmlEscape(active.user));
     html += row("Root topic", htmlEscape(sMQTT.getRootTopic()));
     html += row("Publish period", String(active.periodSec) + " s");
+    html += row("HA discovery", active.discovery ? htmlEscape(active.discoveryPrefix) + "/&hellip;" : String("off"));
   }
   html += "</div>";
 
@@ -618,14 +654,18 @@ void webMqtt()
     html += inputField("User", "user", c["User"] | "");
     html += inputField("Password", "password", "", "password",
                        exists ? "placeholder='unchanged' autocomplete='new-password'" : "autocomplete='new-password'");
-    html += "</div><div class='acts mt'><a class='btn sec' href='/mqtt'>Cancel</a><button>Save</button></div></form></div>";
+    bool discovery = c["Discovery"] | true;
+    html += "</div><label><input type='checkbox' name='discovery' value='1'" + String(discovery ? " checked" : "") +
+            "> Home Assistant discovery (devices appear in HA automatically)</label>";
+    html += "<div class='acts mt'><a class='btn sec' href='/mqtt'>Cancel</a><button>Save</button></div></form></div>";
   }
 
   // Топик
   S_JsonSettings global;
   global.setSettingsFile(GLOBAL_SETTINGS_FILE);
   html += "<div class='card'><h2>Topic</h2><p class='muted'>Root topic: object/room/device/. "
-          "Commands: &lt;root&gt;set/&lt;relay&gt; with on, off or seconds.</p>";
+          "Commands: &lt;root&gt;set/&lt;relay&gt; with on, off or time (50, 30m, 4h); "
+          "&lt;root&gt;set/&lt;relay&gt;/max_on, /mode, /on_below&hellip;</p>";
   html += "<form method='POST' action='/mqtt'>" + hiddenField("action", "topic") + "<div class='f2'>";
   html += inputField("Object", "object", global.getSetting("object", ""), "text", "required");
   html += inputField("Room", "room", global.getSetting("room", ""), "text", "required");

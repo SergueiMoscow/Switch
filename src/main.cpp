@@ -28,6 +28,7 @@ void setup()
   // SNTP запускаем до Wi-Fi: время придёт само, как только появится сеть
   S_Common::S_Common::startTimeSync();
   Serial.println("main.cpp. Trying to setup wifi");
+  sWiFi.setIdleCallback([]() { devices.relayTimersLoop(); });
   sWiFi.connect();
   Serial.println("main.cpp. Trying to setup web server");
   webServerSetup();

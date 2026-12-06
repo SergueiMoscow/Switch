@@ -24,6 +24,9 @@
 //   manual — только команды, термостат не вмешивается
 //   backup — пока есть связь с MQTT, управляет сервер (HA); пропала связь — термостат
 //
+// Если у реле задан max_on и термостат держит его включённым дольше, реле выключается,
+// а термостат блокируется (см. Thermostat::locked).
+//
 // Режим и пороги меняются из веба и MQTT (<root>set/<реле>/mode, .../on_below и т.д.)
 // и сохраняются в /state.json, поэтому переживают перезагрузку.
 class S_Auto {
@@ -44,6 +47,10 @@ public:
         // Состояние
         float value = NAN;
         int badReadings = 0;
+        // Реле выключилось по max_on, пока им управлял термостат (насос работает слишком
+        // долго — сухой ход, утечка). Снова включать нельзя, пока показание не дойдёт до
+        // порога выключения или пользователь не изменит режим/пороги.
+        bool locked = false;
         String status;
     };
 
@@ -59,6 +66,8 @@ public:
 
     // Управляет ли сейчас реле термостат (тогда ручные команды игнорируются)
     bool isControlling(const String& relay) const;
+    // Реле выключено таймером max_on
+    void maxOnReached(const String& relay);
     bool setMode(const String& relay, const String& mode);
     // key: on_below | off_above | on_above | off_below (или on / off)
     bool setThreshold(const String& relay, const String& key, float value);

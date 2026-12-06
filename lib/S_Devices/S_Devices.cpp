@@ -42,6 +42,7 @@ void S_Devices::setupModules() {
 
         JsonObject configObj = doc.as<JsonObject>();
         relayInstance->initRelays(configObj);
+        relayInstance->loadState();
 
         for (JsonPair kv : configObj) {
             JsonObject device = kv.value().as<JsonObject>();
@@ -284,7 +285,9 @@ void S_Devices::callback(const String& topic, const String& value) {
     }
     String relay = rest.substring(0, slash);
     String param = rest.substring(slash + 1);
-    bool ok = param == "mode" ? setAutoMode(relay, value) : setAutoThreshold(relay, param, value.toFloat());
+    bool ok = param == "mode"     ? setAutoMode(relay, value)
+              : param == "max_on" ? setMaxOn(relay, value)
+                                  : setAutoThreshold(relay, param, value.toFloat());
     if (!ok) {
         Serial.println("Automation command rejected: " + rest + " = " + value);
     }
@@ -297,6 +300,35 @@ bool S_Devices::relayCommand(const String& relay, const String& value, const Str
         return false;
     }
     return relayInstance->command(relay, value, source);
+}
+
+bool S_Devices::setMaxOn(const String& relay, const String& value) {
+    long sec = S_Relay::parseDuration(value);
+    return sec >= 0 && relayInstance->setMaxOn(relay, (unsigned long)sec);
+}
+
+void S_Devices::sensorList(JsonArray out) const {
+    auto add = [&](const String& device, const String& parameter) {
+        JsonObject o = out.createNestedObject();
+        o["device"] = device;
+        o["parameter"] = parameter;
+        o["unit"] = getUnit(device, parameter);
+    };
+    if (dsInitialized) {
+        for (int i = 0; i < dsConfig.sensorCount; i++) add(dsConfig.name, dsConfig.sensors[i].name);
+    }
+    if (dhtInitialized) {
+        add(dhtConfig.name, "temperature");
+        add(dhtConfig.name, "humidity");
+    }
+    if (pressureInstance != nullptr) {
+        add(pressureName, "pressure");
+        add(pressureName, "voltage");
+    }
+    if (mqInitialized) {
+        add(mqConfig.name, "gas_ppm");
+        add(mqConfig.name, "gas_raw");
+    }
 }
 
 bool S_Devices::setAutoMode(const String& relay, const String& mode) {
@@ -377,7 +409,15 @@ void S_Devices::buzzerLoop() {
 }
 
 int S_Devices::loop() {
-    int changes = relayInstance->loop();
+    relayInstance->loop();
+    // Выключения по таймеру (в том числе сработавшие внутри relayTimersLoop())
+    int changes = 0;
+    for (int i = 0; i < relayInstance->count(); i++) {
+        if (relayInstance->takeExpired(i)) {
+            autoCtl.maxOnReached(relayInstance->get(i).name);
+            changes++;
+        }
+    }
 
     unsigned long nowMs = millis();
     if (!sensorsEverRead || nowMs - lastSensorRead >= SENSOR_READ_INTERVAL_MS) {

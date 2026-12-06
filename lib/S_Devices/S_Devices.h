@@ -115,6 +115,15 @@ public:
     void callback(const String& topic, const String& value);
     // Ручная команда реле (веб, MQTT). false — реле под управлением автоматики или ошибка
     bool relayCommand(const String& relay, const String& value, const String& source);
+    // Максимальное время работы реле: "0", "50", "30m", "4h" (<root>set/<реле>/max_on)
+    bool setMaxOn(const String& relay, const String& value);
+    const S_Relay& getRelays() const { return *relayInstance; }
+    // Только таймеры реле. Вызывается и во время долгих операций (подключение к Wi-Fi),
+    // чтобы реле выключались вовремя
+    void relayTimersLoop() { relayInstance->loop(); }
+    // Все показания, которые публикуются: [{"device": "...", "parameter": "...", "unit": "..."}].
+    // Строится по конфигу, поэтому работает и до первого опроса датчиков
+    void sensorList(JsonArray out) const;
     // Изменить режим или порог автоматики и сразу применить
     bool setAutoMode(const String& relay, const String& mode);
     bool setAutoThreshold(const String& relay, const String& key, float value);
