@@ -15,6 +15,7 @@
 #include "S_Tariff.h"
 #include "S_Auto.h"
 #include "S_Pressure.h"
+#include "S_Button.h"
 
 struct DS18B20Config {
     String pin;
@@ -75,6 +76,9 @@ private:
     S_Pressure* pressureInstance = nullptr;
     String pressureName;
     S_Auto autoCtl;
+    S_Button buttons;
+    int buttonChanges = 0; // переключено кнопками за текущий loop()
+    static void onButton(void* ctx, const String& relay, const String& value, const String& source);
     bool analogInUse = false; // A0 один: MQ или датчик давления
     bool mqttOnline = false;
     DS18B20Config dsConfig;

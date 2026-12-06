@@ -64,6 +64,17 @@ void S_Devices::setupModules() {
             } else if (type == "Buzzer" && !buzzerInitialized) {
                 initBuzzer(device);
                 buzzerInitialized = true;
+            } else if (type == "Button") {
+                S_Button::Config b;
+                String pin = device["pin"] | "";
+                b.pin = pin.length() ? S_Common::getPin(pin) : -1;
+                b.name = device["name"] | "Button";
+                b.relay = device["relay"] | "";
+                b.pressedLow = String(device["pressed"] | "LOW") != "HIGH";
+                b.toggle = String(device["mode"] | "toggle") != "switch";
+                if (relayInstance->indexOf(b.relay) < 0 || !buttons.add(b)) {
+                    Serial.println("Button " + b.name + ": wrong pin or relay '" + b.relay + "', skipped");
+                }
             } else if (type == "Pressure" && pressureInstance == nullptr) {
                 initPressure(device);
             } else if (type == "Relay") {
@@ -408,8 +419,21 @@ void S_Devices::buzzerLoop() {
     }
 }
 
+void S_Devices::onButton(void* ctx, const String& relay, const String& value, const String& source) {
+    S_Devices* self = static_cast<S_Devices*>(ctx);
+    String command = value;
+    if (command == "toggle") {
+        int i = self->relayInstance->indexOf(relay);
+        if (i < 0) return;
+        command = self->relayInstance->isOn(i) ? "off" : "on";
+    }
+    if (self->relayCommand(relay, command, source)) self->buttonChanges++;
+}
+
 int S_Devices::loop() {
     relayInstance->loop();
+    buttonChanges = 0;
+    buttons.loop(onButton, this);
     // Выключения по таймеру (в том числе сработавшие внутри relayTimersLoop())
     int changes = 0;
     for (int i = 0; i < relayInstance->count(); i++) {
@@ -434,6 +458,7 @@ int S_Devices::loop() {
     }
 
     buzzerLoop();
+    changes += buttonChanges;
     changes += tariffInstance->loop();
     return changes;
 }

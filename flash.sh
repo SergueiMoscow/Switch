@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Прошивка Wemos D1: прошивка + файловая система LittleFS (веб-страницы и конфиги).
+# Прошивка платы: прошивка + файловая система LittleFS (веб-страницы и конфиги).
 #
 # Использование:
 #   ./flash.sh [опции] [профиль ...]
@@ -13,6 +13,8 @@
 #   --fw       только прошивка
 #   --fs       только файловая система
 #   --port P   порт (по умолчанию /dev/ttyUSB0 или $PORT)
+#   --env E    сборка из platformio.ini: d1 (Wemos D1, по умолчанию) или psf_b04
+#              (eWeLink на 4 реле: перед прошивкой GPIO0 замкнуть на GND и включить питание)
 #   --monitor  после прошивки открыть монитор порта
 #   -h         справка
 #
@@ -28,6 +30,7 @@ PIO=$(command -v pio || true)
 [[ -x "$PIO" ]] || { echo "Не найден PlatformIO (pio)"; exit 1; }
 
 PORT="${PORT:-/dev/ttyUSB0}"
+ENV="d1"
 DO_FW=1
 DO_FS=1
 MONITOR=0
@@ -38,8 +41,9 @@ while [[ $# -gt 0 ]]; do
         --fw) DO_FW=1; DO_FS=0 ;;
         --fs) DO_FW=0; DO_FS=1 ;;
         --port) PORT="$2"; shift ;;
+        --env) ENV="$2"; shift ;;
         --monitor) MONITOR=1 ;;
-        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "Неизвестная опция: $1"; exit 1 ;;
         *) PROFILES+=("$1") ;;
     esac
@@ -53,8 +57,8 @@ fi
 [[ -e "$PORT" ]] || { echo "Порт $PORT не найден. Плата подключена?"; exit 1; }
 
 if [[ $DO_FW -eq 1 ]]; then
-    echo "=== Сборка и прошивка (порт $PORT) ==="
-    "$PIO" run -t upload --upload-port "$PORT"
+    echo "=== Сборка и прошивка $ENV (порт $PORT) ==="
+    "$PIO" run -e "$ENV" -t upload --upload-port "$PORT"
 fi
 
 if [[ $DO_FS -eq 1 ]]; then
@@ -72,7 +76,7 @@ if [[ $DO_FS -eq 1 ]]; then
     done
     echo "Файлы на плату: $(cd "$STAGE" && ls | tr '\n' ' ')"
     echo "=== Заливка LittleFS ==="
-    PLATFORMIO_DATA_DIR="$PWD/$STAGE" "$PIO" run -t uploadfs --upload-port "$PORT"
+    PLATFORMIO_DATA_DIR="$PWD/$STAGE" "$PIO" run -e "$ENV" -t uploadfs --upload-port "$PORT"
 fi
 
 echo "=== Готово ==="
