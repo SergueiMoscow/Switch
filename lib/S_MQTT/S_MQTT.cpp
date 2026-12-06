@@ -1,4 +1,5 @@
 #include "S_MQTT.h"
+#include "S_NetWatch.h"
 
 // Размер буфера PubSubClient (по умолчанию 256 байт — мало для JSON в топике state).
 // #define MQTT_MAX_PACKET_SIZE в своём заголовке не работает: библиотека компилируется отдельно.
@@ -149,6 +150,7 @@ void callback(char* topic, byte* msg, unsigned int len) {
         message += (char)msg[i];
     }
     Serial.println("Callback: " + topicStr + ": " + message);
+    S_NetWatch::noteOk(); // пришло сообщение — сеть жива
 
     if (topicStr.endsWith("/set/time")) {
         DynamicJsonDocument doc(1024);
@@ -305,8 +307,18 @@ void S_MQTT::publish(bool force) {
     String payload;
     serializeJson(devicesValues, payload);
     Serial.println("Publishing: " + publishTopic + " " + payload);
-    if (!mqttClient->publish(publishTopic.c_str(), payload.c_str(), true)) {
+    if (mqttClient->publish(publishTopic.c_str(), payload.c_str(), true)) {
+        publishFailures = 0;
+        S_NetWatch::noteOk();
+    } else {
         Serial.println("MQTT publish failed (payload " + String(payload.length()) + " bytes)");
+        if (mqttClient->connected() && ++publishFailures >= MAX_PUBLISH_FAILURES) {
+            Serial.println("MQTT: connection seems stuck, reconnecting");
+            publishFailures = 0;
+            mqttClient->disconnect();
+            lastTryConnect = millis() - retryDelay; // переподключиться в следующем loop()
+            return;
+        }
     }
 
     DynamicJsonDocument relaysDoc = devices->getJsonRelayValuesForPublish();

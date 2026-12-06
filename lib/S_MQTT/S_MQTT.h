@@ -45,6 +45,9 @@ private:
     String rootTopic;
     String activeName; // имя активного конфига (ключ в mqtt.json)
     bool discoveryPending = false;
+    // Публикации подряд не проходят при «живом» соединении — сокет завис, рвём его
+    int publishFailures = 0;
+    static const int MAX_PUBLISH_FAILURES = 2;
 
     // Home Assistant MQTT Discovery (S_MQTT_Discovery.cpp)
     void publishDiscovery();
