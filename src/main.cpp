@@ -7,6 +7,7 @@
 #include "S_MQTT.h"
 #include "S_Common.h"
 #include "S_OTA.h"
+#include "S_NetWatch.h"
 
 S_WiFi sWiFi;
 S_MQTT sMQTT;
@@ -25,6 +26,7 @@ void setup()
     Serial.println("main.cpp. Failed to mount LittleFS");
   }
   S_Mode::begin();
+  S_NetWatch::begin();
   // SNTP запускаем до Wi-Fi: время придёт само, как только появится сеть
   S_Common::S_Common::startTimeSync();
   Serial.println("main.cpp. Trying to setup wifi");
@@ -46,6 +48,8 @@ void loop()
 {
   webServerLoop();
   sWiFi.WiFiLoop();
+  // Сеть «зависла» при подключённом Wi-Fi — переподключение, в крайнем случае перезагрузка
+  S_NetWatch::loop((WiFi.getMode() & WIFI_STA) && WiFi.status() == WL_CONNECTED);
   DeviceMode currentMode = S_Mode::getCurrentMode();
 
   static unsigned long lastStatusPrint = 0;

@@ -1,4 +1,5 @@
 #include "S_Web.h"
+#include "S_NetWatch.h"
 #include "S_Devices.h"
 #include "S_MQTT.h"
 
@@ -56,6 +57,7 @@ static bool requireAuth()
 static std::function<void(void)> withAuth(void (*handler)())
 {
   return [handler]() {
+    S_NetWatch::noteOk(); // запрос дошёл — сеть жива
     if (requireAuth())
       handler();
   };
@@ -957,6 +959,10 @@ void webUpdate()
   html += row("Firmware", version);
   html += row("Uptime", formatUptime(millis() / 1000));
   html += row("Last reset", htmlEscape(ESP.getResetReason()));
+  html += row("Network check", htmlEscape(S_NetWatch::statusText()));
+  String watchRestart = S_NetWatch::lastRestart();
+  if (watchRestart.length() > 0)
+    html += row("Last network restart", htmlEscape(watchRestart));
   html += row("Free memory", String(ESP.getFreeHeap()) + " B");
   html += row("Firmware size", String(ESP.getSketchSize() / 1024) + " KB, free for OTA " +
                                    String(ESP.getFreeSketchSpace() / 1024) + " KB");
