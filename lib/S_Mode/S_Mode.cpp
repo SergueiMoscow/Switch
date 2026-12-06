@@ -58,6 +58,10 @@ void S_Mode::clearConfigWifiMode(const String& newCause) {
     clearProblem(PROBLEM_WIFI, newCause);
 }
 
+void S_Mode::clearConfigMQTTMode(const String& newCause) {
+    clearProblem(PROBLEM_MQTT, newCause);
+}
+
 void S_Mode::saveModeToFile() {
     StaticJsonDocument<256> doc;
     doc["mode"] = static_cast<int>(getCurrentMode());

@@ -41,3 +41,7 @@ float S_DHT::getTemperature() {
 float S_DHT::getHumidity() {
     return lastHumidity;
 }
+
+bool S_DHT::isFresh(unsigned long maxAgeMs) const {
+    return lastReadTime != 0 && millis() - lastReadTime < maxAgeMs;
+}

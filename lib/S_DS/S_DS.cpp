@@ -5,8 +5,6 @@ bool S_DS::isInitialized = false;
 
 S_DS::S_DS() {
     sensors_count = 0;
-    temperatures = nullptr;
-    debug = false;
 }
 
 S_DS& S_DS::getInstance(int pin) {
@@ -21,42 +19,69 @@ S_DS& S_DS::getInstance(int pin) {
 }
 
 int S_DS::init(int pin) {
-    if (debug) Serial.println("S_DS::init() pin: " + String(pin));
     oneWire = OneWire(pin);
     sensors = DallasTemperature(&oneWire);
-    sensors.begin();
-    sensors_count = sensors.getDeviceCount();
-    if (debug) Serial.println("S_DS::init() sensors_count: " + String(sensors_count));
+    return scan();
+}
 
-    if (temperatures != nullptr) {
-        delete[] temperatures;
+int S_DS::scan() {
+    sensors.begin();
+    sensors_count = 0;
+    int found = sensors.getDeviceCount();
+    for (int i = 0; i < found && sensors_count < MAX_SENSORS; i++) {
+        if (sensors.getAddress(addresses[sensors_count], i)) {
+            sensors_count++;
+        }
     }
-    temperatures = new float[sensors_count];
+    Serial.print("S_DS: found " + String(sensors_count) + " sensor(s):");
     for (int i = 0; i < sensors_count; i++) {
-        temperatures[i] = NAN;
+        Serial.print(" " + getAddress(i));
     }
+    Serial.println();
     return sensors_count;
 }
 
-float* S_DS::getTemperature() {
-    if (debug) Serial.println("S_DS::getTemperature() request temp");
-    if (sensors_count == 0) {
-        if (debug) Serial.println("S_DS::getTemperature: No sensors available, returning null");
-        return nullptr;
+void S_DS::requestTemperatures() {
+    if (sensors_count > 0) {
+        sensors.requestTemperatures();
     }
-    sensors.requestTemperatures();
-    if (debug) Serial.println("S_DS::getTemperature() before cycle");
+}
+
+float S_DS::validate(float value) {
+    // DEVICE_DISCONNECTED_C (-127) — датчик не ответил или ошибка CRC
+    if (value <= DEVICE_DISCONNECTED_C + 1 || value < -55 || value > 125) {
+        return NAN;
+    }
+    return value;
+}
+
+float S_DS::getTempByIndex(int index) {
+    if (index < 0 || index >= sensors_count) {
+        return NAN;
+    }
+    return validate(sensors.getTempC(addresses[index]));
+}
+
+float S_DS::getTempByAddress(const String& address) {
     for (int i = 0; i < sensors_count; i++) {
-        if (debug) Serial.println("S_DS::getTemperature() in cycle");
-        temperatures[i] = sensors.getTempCByIndex(i);
-        if (debug) Serial.println("S_DS::getTemperature() Sensor " + String(i) + ": " + String(temperatures[i]));
-        if (isnan(temperatures[i])) {
-            Serial.println("S_DS::getTemperature: Sensor " + String(i) + " returned NAN");
+        if (getAddress(i).equalsIgnoreCase(address)) {
+            return getTempByIndex(i);
         }
     }
-    return temperatures;
+    return NAN;
 }
 
 int S_DS::getSensorsCount() {
     return sensors_count;
+}
+
+String S_DS::getAddress(int index) {
+    if (index < 0 || index >= sensors_count) {
+        return "";
+    }
+    char buf[17];
+    for (int i = 0; i < 8; i++) {
+        sprintf(buf + i * 2, "%02X", addresses[index][i]);
+    }
+    return String(buf);
 }

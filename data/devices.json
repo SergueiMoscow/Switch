@@ -5,11 +5,13 @@
         "name": "Bedroom",
         "on": "LOW",
         "max_on": 0,
-        "triggers": [
-            {"device": "FloorSensors", "parameter": "Bedroom", "condition": "below", "threshold": 20, "action": "on", "active": 1},
-            {"device": "FloorSensors", "parameter": "Bedroom", "condition": "above", "threshold": 25, "action": "off", "active": 1},
-            {"device": "RoomClimate", "parameter": "temperature", "condition": "below", "threshold": 18, "action": "on", "active": 0}
-        ]
+        "auto": {
+            "sensor": "FloorSensors/Bedroom",
+            "on_below": 20,
+            "off_above": 25,
+            "fail": "off",
+            "mode": "auto"
+        }
     },
     "device2": {
         "type": "Relay",
@@ -17,18 +19,27 @@
         "name": "Passage",
         "on": "LOW",
         "max_on": 0,
-        "triggers": [
-            {"device": "FloorSensors", "parameter": "Passage", "condition": "below", "threshold": 20, "action": "on", "active": 1},
-            {"device": "FloorSensors", "parameter": "Passage", "condition": "above", "threshold": 25, "action": "off", "active": 1}
-        ]
+        "auto": {
+            "sensor": "FloorSensors/Passage",
+            "on_below": 20,
+            "off_above": 25,
+            "fail": "off",
+            "mode": "auto"
+        }
     },
     "device3": {
         "type": "DS18B20",
         "pin": "D5",
         "name": "FloorSensors",
         "sensors": [
-            {"name": "Bedroom", "description": "Bedroom floor temp"},
-            {"name": "Passage", "description": "Passage floor temp"}
+            {
+                "name": "Bedroom",
+                "description": "Bedroom floor temp"
+            },
+            {
+                "name": "Passage",
+                "description": "Passage floor temp"
+            }
         ]
     },
     "device4": {
@@ -48,9 +59,24 @@
         "pin": "D3",
         "name": "Alarm",
         "triggers": [
-            {"device": "GasSensor", "parameter": "gas_ppm", "condition": "above", "threshold": 500},
-            {"device": "RoomClimate", "parameter": "temperature", "condition": "above", "threshold": 30},
-            {"device": "RoomClimate", "parameter": "humidity", "condition": "below", "threshold": 20}
+            {
+                "device": "GasSensor",
+                "parameter": "gas_ppm",
+                "condition": "above",
+                "threshold": 500
+            },
+            {
+                "device": "RoomClimate",
+                "parameter": "temperature",
+                "condition": "above",
+                "threshold": 30
+            },
+            {
+                "device": "RoomClimate",
+                "parameter": "humidity",
+                "condition": "below",
+                "threshold": 20
+            }
         ]
     }
 }

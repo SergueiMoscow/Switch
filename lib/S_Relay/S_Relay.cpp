@@ -1,10 +1,12 @@
 #include "S_Relay.h"
+#include "S_FS.h"
 
 S_Relay::S_Relay() {
     numRelays = 0;
     for (int i = 0; i < MAX_RELAYS; i++) {
         relayOnSince[i] = 0;
         relayTimerMs[i] = 0;
+        expired[i] = false;
     }
 }
 
@@ -17,7 +19,13 @@ void S_Relay::initRelays(const JsonObject& configDoc) {
             relays[numRelays].name = device["name"] | "";
             relays[numRelays].description = device["description"] | "";
             relays[numRelays].on = device["on"] | "LOW";
-            relays[numRelays].maxOn = device["max_on"] | 0;
+            // max_on: секунды числом или строкой ("50", "30m", "4h")
+            long maxOn = device["max_on"].isNull() ? 0 : parseDuration(device["max_on"].as<String>());
+            if (maxOn < 0) {
+                Serial.println("Relay " + relays[numRelays].name + ": wrong max_on, ignored");
+                maxOn = 0;
+            }
+            relays[numRelays].maxOn = maxOn;
 
             int pin = S_Common::getPin(relays[numRelays].pin);
             Serial.println("initRelay " + String(numRelays) + " name: " + relays[numRelays].name + " pin: " + String(pin));
@@ -41,8 +49,16 @@ void S_Relay::changeRelay(int relay, const String& value, const String& caller) 
     int pin = S_Common::getPin(relays[relay].pin);
     int onValue = (relays[relay].on == "LOW") ? LOW : HIGH;
     int offValue = (onValue == LOW) ? HIGH : LOW;
+    bool wasOn = isOn(relay);
     digitalWrite(pin, (value == "on") ? onValue : offValue);
-    if (value != "on") {
+    if (value == "on") {
+        expired[relay] = false;
+        // Включили не командой (автоматика, тариф) — всё равно ограничиваем max_on.
+        // Команда с временем работы перезапустит таймер сама (см. command()).
+        if (!wasOn && relayTimerMs[relay] == 0) {
+            startOffTimer(relay, 0);
+        }
+    } else {
         // Выключенному реле таймер не нужен, иначе старый таймер
         // мог бы выключить реле, которое потом включили автоматика или тариф.
         clearOffTimer(relay);
@@ -82,7 +98,7 @@ void S_Relay::startOffTimer(int relay, unsigned long sec) {
         Serial.println("Invalid relay index in startOffTimer: " + String(relay));
         return;
     }
-    unsigned long maxOn = relays[relay].maxOn > 0 ? (unsigned long)relays[relay].maxOn : 0;
+    unsigned long maxOn = relays[relay].maxOn;
     unsigned long duration;
     if (sec == 0) {
         duration = maxOn;
@@ -107,36 +123,44 @@ void S_Relay::clearOffTimer(int relay) {
     relayTimerMs[relay] = 0;
 }
 
-void S_Relay::callback(const String& topic, const String& value, const String& (*getDeviceNameFromTopic)(const String&)) {
-// void S_Relay::callback(const String& topic, const String& value, const String& name) {
-    Serial.println("S_Relay::callback");
-    String name = getDeviceNameFromTopic(topic);
-    Serial.println("Relay callback: topic = " + topic + ", value = " + value + ", name = " + name);
-    RelayConfig* relay = getRelayByName(name);
-    if (relay == nullptr) {
-        Serial.println("Relay not found: " + name);
-        return;
+int S_Relay::indexOf(const String& name) const {
+    for (int i = 0; i < numRelays; i++) {
+        if (relays[i].name == name) return i;
     }
+    return -1;
+}
 
-    int relayIdx = getRelayByPin(S_Common::getPin(relay->pin));
-    Serial.println("Relay index: " + String(relayIdx));
+bool S_Relay::isOn(int relay) {
+    if (relay < 0 || relay >= numRelays) return false;
+    int onValue = (relays[relay].on == "LOW") ? LOW : HIGH;
+    return digitalRead(S_Common::getPin(relays[relay].pin)) == onValue;
+}
+
+bool S_Relay::command(const String& name, const String& value, const String& caller) {
+    int relayIdx = indexOf(name);
     if (relayIdx == -1) {
-        Serial.println("Relay pin not found: " + String(S_Common::getPin(relay->pin)));
-        return;
+        Serial.println("Relay not found: " + name);
+        return false;
     }
-
     String upperValue = value;
     upperValue.toUpperCase();
 
     if (upperValue == "ON") {
-        changeRelay(relayIdx, "on", "callback");
+        changeRelay(relayIdx, "on", caller);
         startOffTimer(relayIdx, 0);
     } else if (upperValue == "OFF") {
-        changeRelay(relayIdx, "off", "callback"); // таймер сбрасывается в changeRelay
-    } else if (value.toInt() > 0) {
-        changeRelay(relayIdx, "on", "callback");
-        startOffTimer(relayIdx, (unsigned long)value.toInt());
+        changeRelay(relayIdx, "off", caller); // таймер сбрасывается в changeRelay
+    } else if (parseDuration(value) > 0) {
+        changeRelay(relayIdx, "on", caller);
+        startOffTimer(relayIdx, (unsigned long)parseDuration(value));
+    } else {
+        return false;
     }
+    return true;
+}
+
+void S_Relay::callback(const String& topic, const String& value, const String& (*getDeviceNameFromTopic)(const String&)) {
+    command(getDeviceNameFromTopic(topic), value, "callback");
 }
 
 int S_Relay::loop() {
@@ -147,8 +171,104 @@ int S_Relay::loop() {
         if (relayTimerMs[relay] != 0 && nowMs - relayOnSince[relay] >= relayTimerMs[relay]) {
             Serial.println("Turning off by timer relay " + String(relay));
             changeRelay(relay, "off", "loop timer");
+            expired[relay] = true;
             result++;
         }
     }
     return result;
+}
+
+bool S_Relay::takeExpired(int relay) {
+    if (relay < 0 || relay >= numRelays || !expired[relay]) return false;
+    expired[relay] = false;
+    return true;
+}
+
+unsigned long S_Relay::remainingSec(int relay) const {
+    if (relay < 0 || relay >= numRelays || relayTimerMs[relay] == 0) return 0;
+    unsigned long elapsed = millis() - relayOnSince[relay];
+    if (elapsed >= relayTimerMs[relay]) return 0;
+    return (relayTimerMs[relay] - elapsed + 999) / 1000;
+}
+
+bool S_Relay::setMaxOn(const String& name, unsigned long sec) {
+    int relay = indexOf(name);
+    if (relay == -1) return false;
+    relays[relay].maxOn = sec;
+    // Реле уже включено: новый предел отсчитывается от момента включения
+    if (isOn(relay)) {
+        if (sec == 0) {
+            clearOffTimer(relay);
+        } else {
+            if (relayTimerMs[relay] == 0) relayOnSince[relay] = millis();
+            relayTimerMs[relay] = sec * 1000UL;
+        }
+    }
+    Serial.println("Relay " + name + ": max_on = " + String(sec) + " s");
+    saveState();
+    return true;
+}
+
+void S_Relay::timersToJson(JsonObject out) const {
+    for (int i = 0; i < numRelays; i++) {
+        JsonObject o = out.createNestedObject(relays[i].name);
+        o["max_on"] = relays[i].maxOn;
+        o["left"] = remainingSec(i);
+    }
+}
+
+// Значения из RELAY_STATE_FILE перекрывают max_on из devices.json
+void S_Relay::loadState() {
+    if (numRelays == 0 || !S_FS::exists(RELAY_STATE_FILE)) return;
+    StaticJsonDocument<256> doc;
+    if (!S_FS::readJsonFile(RELAY_STATE_FILE, doc)) return;
+    for (int i = 0; i < numRelays; i++) {
+        JsonVariant v = doc[relays[i].name];
+        if (v.isNull()) continue;
+        relays[i].maxOn = v.as<unsigned long>();
+        Serial.println("Relay " + relays[i].name + ": max_on = " + String(relays[i].maxOn) + " s (saved)");
+    }
+}
+
+void S_Relay::saveState() {
+    StaticJsonDocument<256> doc;
+    for (int i = 0; i < numRelays; i++) {
+        doc[relays[i].name] = relays[i].maxOn;
+    }
+    S_FS::writeJsonFile(RELAY_STATE_FILE, doc);
+}
+
+long S_Relay::parseDuration(const String& text) {
+    String s = text;
+    s.trim();
+    s.toLowerCase();
+    if (s.isEmpty()) return -1;
+    long total = 0;
+    long number = -1;
+    for (unsigned int i = 0; i < s.length(); i++) {
+        char c = s[i];
+        if (c >= '0' && c <= '9') {
+            number = (number < 0 ? 0 : number) * 10 + (c - '0');
+            if (number > 100000000L) return -1;
+        } else if (c == ' ') {
+            continue;
+        } else {
+            long mult = c == 'h' ? 3600 : c == 'm' ? 60 : c == 's' ? 1 : 0;
+            if (mult == 0 || number < 0) return -1;
+            total += number * mult;
+            number = -1;
+        }
+    }
+    if (number >= 0) total += number; // число без единиц — секунды
+    // millis() переполняется через ~49 дней; больше 30 дней не нужно
+    return total <= 30L * 86400 ? total : -1;
+}
+
+String S_Relay::formatDuration(unsigned long sec) {
+    unsigned long h = sec / 3600, m = sec % 3600 / 60, s = sec % 60;
+    String out;
+    if (h) out += String(h) + "h";
+    if (m) out += (out.length() ? " " : "") + String(m) + "m";
+    if (s || out.isEmpty()) out += (out.length() ? " " : "") + String(s) + "s";
+    return out;
 }

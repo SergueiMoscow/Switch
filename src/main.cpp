@@ -28,12 +28,14 @@ void setup()
   // SNTP запускаем до Wi-Fi: время придёт само, как только появится сеть
   S_Common::S_Common::startTimeSync();
   Serial.println("main.cpp. Trying to setup wifi");
+  sWiFi.setIdleCallback([]() { devices.relayTimersLoop(); });
   sWiFi.connect();
   Serial.println("main.cpp. Trying to setup web server");
   webServerSetup();
   // Модули (реле, датчики) инициализируются здесь, а не в конструкторе. Должно быть раньше MQTT.
   devices.setupModules();
   Serial.println("main.cpp. Trying to setup MQTT");
+  espClient.setTimeout(MQTT_CONNECT_TIMEOUT_MS); // TCP-подключение к брокеру: 2 с вместо 5
   sMQTT.init(&mqttClient, &devices);
   Serial.println("main.cpp. Trying to load OTA settings");
   S_OTA::loadConfig();
@@ -54,6 +56,7 @@ void loop()
   }
 
   // Реле, датчики, автоматика, тарифы — всегда, даже без Wi-Fi и MQTT
+  devices.setMqttOnline(sMQTT.connected()); // для режима backup автоматики
   int deviceChanges = devices.loop();
 
   if (currentMode > MODE_CONFIG_MQTT)
